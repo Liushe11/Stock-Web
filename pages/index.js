@@ -1,0 +1,950 @@
+import { useEffect, useRef, useState, forwardRef, useImperativeHandle } from "react";
+import Head from "next/head";
+
+function fmt(n, d = 2) {
+  if (n === null || n === undefined || isNaN(n)) return "—";
+  return Number(n).toFixed(d);
+}
+function fmtPct(n, d = 2) {
+  if (n === null || n === undefined || isNaN(n)) return "—";
+  return (n >= 0 ? "+" : "") + Number(n).toFixed(d) + "%";
+}
+function fmtBig(n) {
+  if (n === null || n === undefined || isNaN(n)) return "—";
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + "B";
+  if (n >= 1e6) return (n / 1e6).toFixed(2) + "M";
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + "K";
+  return n.toFixed(0);
+}
+
+const TABS = [
+  { key: "long", label: "长线" },
+  { key: "swing", label: "中短线" },
+  { key: "day", label: "Day Trade" },
+];
+
+async function loadWatchlistServer() {
+  try {
+    const res = await fetch("/api/watchlist");
+    const d = await res.json();
+    if (d.ok && Array.isArray(d.folders)) return d.folders;
+  } catch (e) {}
+  return null;
+}
+async function saveWatchlistServer(folders) {
+  try {
+    await fetch("/api/watchlist", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ folders }),
+    });
+  } catch (e) {}
+}
+
+function Watchlist({ folders, onPick, onChange, currentSymbol }) {
+  const [expanded, setExpanded] = useState({});
+  const [addingTo, setAddingTo] = useState(null);
+
+  function toggle(id) { setExpanded((e) => ({ ...e, [id]: !e[id] })); }
+  function removeSymbol(folderId, sym) {
+    const next = folders.map((f) => (f.id === folderId ? { ...f, symbols: f.symbols.filter((s) => s !== sym) } : f));
+    onChange(next);
+  }
+  function addSymbolToFolder(folderId) {
+    if (!currentSymbol) return;
+    const next = folders.map((f) =>
+      f.id === folderId && !f.symbols.includes(currentSymbol) ? { ...f, symbols: [...f.symbols, currentSymbol] } : f
+    );
+    onChange(next);
+    setAddingTo(null);
+  }
+  function createFolder() {
+    const name = window.prompt("新分组名称，比如「科技股」「观察中」：");
+    if (!name || !name.trim()) return;
+    const next = [...folders, { id: "f" + Date.now(), name: name.trim(), symbols: [] }];
+    onChange(next);
+  }
+  function deleteFolder(id) {
+    if (folders.length <= 1) return;
+    if (!window.confirm("删除这个分组？里面的股票也会一起移除。")) return;
+    onChange(folders.filter((f) => f.id !== id));
+  }
+
+  return (
+    <div className="watchlistBox">
+      <div className="watchlistHeader">
+        <span>自选股</span>
+        <div style={{ display: "flex", gap: 6 }}>
+          {currentSymbol && (
+            <button className="wlSmallBtn" onClick={() => setAddingTo(addingTo ? null : "pick")}>+ 加入自选</button>
+          )}
+          <button className="wlSmallBtn" onClick={createFolder}>+ 新分组</button>
+        </div>
+      </div>
+      {addingTo === "pick" && (
+        <div className="wlAddPicker">
+          {folders.map((f) => (
+            <button key={f.id} onClick={() => addSymbolToFolder(f.id)}>{f.name}</button>
+          ))}
+        </div>
+      )}
+      {folders.map((f) => (
+        <div key={f.id} className="wlFolder">
+          <div className="wlFolderHead" onClick={() => toggle(f.id)}>
+            <span>{expanded[f.id] === false ? "▸" : "▾"} {f.name} ({f.symbols.length})</span>
+            {folders.length > 1 && <span className="wlDelete" onClick={(e) => { e.stopPropagation(); deleteFolder(f.id); }}>删除</span>}
+          </div>
+          {expanded[f.id] !== false && (
+            <div className="wlSymbols">
+              {f.symbols.length === 0 && <span className="wlEmpty">空</span>}
+              {f.symbols.map((s) => (
+                <span key={s} className="wlChip">
+                  <span onClick={() => onPick(s)}>{s}</span>
+                  <i onClick={() => removeSymbol(f.id, s)}>×</i>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function StageGauge({ stage }) {
+  const colors = { 1: "var(--blue)", 2: "var(--up)", 3: "var(--gold)", 4: "var(--down)" };
+  const labels = ["Stage 1\n筑底", "Stage 2\n上升", "Stage 3\n顶部", "Stage 4\n下跌"];
+  return (
+    <div className="stageGauge">
+      <div className="label">Weinstein 阶段结构</div>
+      <div className="stageTrack">
+        {[1, 2, 3, 4].map((s) => (
+          <div key={s} className={"stageSeg" + (s <= stage.level ? " active" : "")} style={{ "--seg-color": colors[stage.level] }} />
+        ))}
+      </div>
+      <div className="stageLabels">
+        {labels.map((l, i) => (
+          <div key={i} className={i + 1 === stage.level ? "on" : ""}>
+            {l.split("\n").map((t, j) => (
+              <span key={j}>
+                {t}
+                {j === 0 && <br />}
+              </span>
+            ))}
+          </div>
+        ))}
+      </div>
+      <div className="stageNow">
+        <div className="badge" style={{ color: colors[stage.level] }}>{stage.name}</div>
+        <div className="desc">{stage.desc}</div>
+      </div>
+    </div>
+  );
+}
+
+function resampleOHLC(chart, offset, mode) {
+  const { dates, open, high, low, close, ma50, ma150, ma200, volume } = chart;
+  if (mode === "D") return { dates, open, high, low, close, ma50, ma150, ma200, volume, indexMap: dates.map((_, i) => i + offset) };
+  const keyOf = (d) => {
+    const dt = new Date(d);
+    if (mode === "W") {
+      const day = dt.getUTCDay() || 7;
+      const monday = new Date(dt);
+      monday.setUTCDate(dt.getUTCDate() - day + 1);
+      return monday.toISOString().slice(0, 10);
+    }
+    return d.slice(0, 7); // YYYY-MM
+  };
+  const groups = [];
+  let curKey = null;
+  dates.forEach((d, i) => {
+    const k = keyOf(d);
+    if (k !== curKey) {
+      groups.push({ key: k, idxs: [i] });
+      curKey = k;
+    } else {
+      groups[groups.length - 1].idxs.push(i);
+    }
+  });
+  const rDates = [], rOpen = [], rHigh = [], rLow = [], rClose = [], rMa50 = [], rMa150 = [], rMa200 = [], rVol = [], indexMap = [];
+  groups.forEach((g) => {
+    const first = g.idxs[0];
+    const last = g.idxs[g.idxs.length - 1];
+    rDates.push(dates[last]);
+    rOpen.push(open[first]);
+    rHigh.push(Math.max(...g.idxs.map((i) => high[i])));
+    rLow.push(Math.min(...g.idxs.map((i) => low[i])));
+    rClose.push(close[last]);
+    rMa50.push(ma50[last]);
+    rMa150.push(ma150[last]);
+    rMa200.push(ma200[last]);
+    rVol.push(g.idxs.reduce((a, i) => a + (volume[i] || 0), 0));
+    indexMap.push(last + offset);
+  });
+  return { dates: rDates, open: rOpen, high: rHigh, low: rLow, close: rClose, ma50: rMa50, ma150: rMa150, ma200: rMa200, volume: rVol, indexMap };
+}
+
+const Chart = forwardRef(function Chart({ chart, sup, res, pattern }, ref) {
+
+  const canvasRef = useRef(null);
+
+  useImperativeHandle(ref, () => ({
+    async copyImage() {
+      const canvas = canvasRef.current;
+      if (!canvas) return { ok: false, error: "图表还没准备好" };
+      // draw onto a temp canvas with a solid background, since the chart
+      // canvas itself has a transparent background and pasted images look
+      // odd on light-background apps otherwise
+      const tmp = document.createElement("canvas");
+      tmp.width = canvas.width;
+      tmp.height = canvas.height;
+      const tctx = tmp.getContext("2d");
+      tctx.fillStyle = "#0A0C10";
+      tctx.fillRect(0, 0, tmp.width, tmp.height);
+      tctx.drawImage(canvas, 0, 0);
+      return new Promise((resolve) => {
+        tmp.toBlob(async (blob) => {
+          if (!blob) return resolve({ ok: false, error: "导出图片失败" });
+          try {
+            if (navigator.clipboard && window.ClipboardItem) {
+              await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+              resolve({ ok: true });
+            } else {
+              // fallback: trigger a download instead
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url; a.download = "chart.png"; a.click();
+              URL.revokeObjectURL(url);
+              resolve({ ok: true, downloaded: true });
+            }
+          } catch (e) {
+            resolve({ ok: false, error: e.message });
+          }
+        }, "image/png");
+      });
+    },
+  }));
+
+  const [interval_, setInterval_] = useState("D");
+  const [zoomBars, setZoomBars] = useState(150);
+
+  const resampled = resampleOHLC(chart, chart.offset, interval_);
+  const totalBars = resampled.dates.length;
+  const maxZoom = totalBars;
+  const minZoom = Math.min(20, totalBars);
+  const N = Math.min(zoomBars, totalBars);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !chart) return;
+    const dpr = window.devicePixelRatio || 1;
+    const cssW = canvas.clientWidth || 680;
+    const cssH = 280;
+    canvas.width = cssW * dpr;
+    canvas.height = cssH * dpr;
+    const ctx = canvas.getContext("2d");
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, cssW, cssH);
+
+    const c = resampled.close.slice(-N);
+    const o = resampled.open.slice(-N);
+    const hi = resampled.high.slice(-N);
+    const lo = resampled.low.slice(-N);
+    const ma50 = resampled.ma50.slice(-N);
+    const ma150 = resampled.ma150.slice(-N);
+    const ma200 = resampled.ma200.slice(-N);
+    const v = resampled.volume.slice(-N);
+    const ds = resampled.dates.slice(-N);
+    const idxMap = resampled.indexMap.slice(-N);
+
+    const priceTop = 18;
+    const priceH = cssH * 0.62;
+    const volTop = priceTop + priceH + 14;
+    const volH = cssH * 0.16;
+    const axisTop = volTop + volH + 8;
+
+    const patternVals = pattern ? [pattern.buy, pattern.stop, pattern.target].filter((x) => x != null) : [];
+    const all = [...hi, ...lo, sup, res, ...patternVals].filter((x) => x !== null && x !== undefined && !isNaN(x));
+    const maxP = Math.max(...all);
+    const minP = Math.min(...all);
+    const pad = (maxP - minP) * 0.06 || 1;
+    const yMax = maxP + pad;
+    const yMin = minP - pad;
+    const x = (i) => (N > 1 ? (i / (N - 1)) * cssW : cssW / 2);
+    const y = (p) => priceTop + priceH - ((p - yMin) / (yMax - yMin)) * priceH;
+
+    function line(arr, color, width = 1.6) {
+      ctx.beginPath();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      let started = false;
+      arr.forEach((val, i) => {
+        if (val === null || val === undefined || isNaN(val)) return;
+        const px = x(i);
+        const py = y(val);
+        if (!started) { ctx.moveTo(px, py); started = true; } else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+    }
+    function hLine(level, color, label) {
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = 1.3;
+      ctx.moveTo(0, y(level)); ctx.lineTo(cssW, y(level)); ctx.stroke();
+      ctx.setLineDash([]);
+      if (label) {
+        ctx.font = "10px monospace";
+        ctx.fillStyle = color;
+        ctx.fillText(label, cssW - 70, y(level) - 4);
+      }
+    }
+
+    // highlighted range + stop/target lines for the currently-selected pattern
+    if (pattern && interval_ === "D" && pattern.points && pattern.points.length) {
+      const firstIdxMap = idxMap[0];
+      const startRel = Math.max(0, Math.min(...pattern.points.map((p) => p.i)) - firstIdxMap);
+      const endRel = N - 1;
+      ctx.fillStyle = "rgba(232,169,59,.07)";
+      ctx.fillRect(x(startRel), priceTop, x(endRel) - x(startRel), priceH);
+      if (pattern.stop != null) hLine(pattern.stop, "#FF5C5C", "止损 " + fmt(pattern.stop));
+      if (pattern.target != null) hLine(pattern.target, "#5BE0D8", "目标 " + fmt(pattern.target));
+    } else {
+      if (sup) hLine(sup, "#2FD675");
+      if (res) hLine(res, "#FF5C5C");
+    }
+
+    line(ma200, "#B183FF", 1.3);
+    line(ma150, "#E8A93B", 1.3);
+    line(ma50, "#5B9DF9", 1.3);
+
+    // candlesticks
+    const bw = Math.max(1.5, Math.min(7, (cssW / N) * 0.62));
+    for (let i = 0; i < N; i++) {
+      if (o[i] == null || hi[i] == null || lo[i] == null || c[i] == null) continue;
+      const up = c[i] >= o[i];
+      const color = up ? "#2FD675" : "#FF5C5C";
+      const px = x(i);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(px, y(hi[i]));
+      ctx.lineTo(px, y(lo[i]));
+      ctx.stroke();
+      const bodyTop = y(Math.max(o[i], c[i]));
+      const bodyBot = y(Math.min(o[i], c[i]));
+      ctx.fillStyle = color;
+      ctx.fillRect(px - bw / 2, bodyTop, bw, Math.max(1, bodyBot - bodyTop));
+    }
+
+    const maxV = Math.max(...v.filter((x) => x)) || 1;
+    v.forEach((val, i) => {
+      if (!val) return;
+      const barH = (val / maxV) * volH;
+      const up = i > 0 ? c[i] >= c[i - 1] : true;
+      ctx.fillStyle = up ? "rgba(47,214,117,.55)" : "rgba(255,92,92,.55)";
+      ctx.fillRect(x(i) - 1.2, volTop + volH - barH, 2.4, barH);
+    });
+
+    // pattern annotation (only meaningful/aligned in daily mode, since point
+    // indices refer to daily bars)
+    if (pattern && interval_ === "D" && pattern.points) {
+      const firstIdxMap = idxMap[0];
+      pattern.points.forEach((pt) => {
+        const rel = pt.i - firstIdxMap;
+        if (rel < 0 || rel >= N) return;
+        const px = x(rel);
+        const py = y(pt.price);
+        ctx.beginPath();
+        ctx.arc(px, py, 4, 0, Math.PI * 2);
+        ctx.fillStyle = "#E8A93B";
+        ctx.fill();
+        ctx.font = "10px monospace";
+        ctx.fillStyle = "#E8A93B";
+        ctx.fillText(pt.label, px + 6, py - 6);
+      });
+    }
+
+    // x-axis date labels
+    ctx.fillStyle = "#7C8494";
+    ctx.font = "10px monospace";
+    ctx.textAlign = "center";
+    const tickCount = Math.min(5, N);
+    for (let t = 0; t < tickCount; t++) {
+      const i = Math.round((t / (tickCount - 1 || 1)) * (N - 1));
+      const label = ds[i] ? ds[i].slice(0, interval_ === "M" ? 7 : 10) : "";
+      ctx.fillText(label, x(i), axisTop + 10);
+    }
+    ctx.textAlign = "left";
+  }, [chart, sup, res, pattern, interval_, N]);
+
+  return (
+    <div className="chartWrap">
+      <div className="chartControls">
+        <div className="intervalToggle">
+          {[{ k: "D", l: "日线" }, { k: "W", l: "周线" }, { k: "M", l: "月线" }].map((o) => (
+            <button key={o.k} className={interval_ === o.k ? "active" : ""} onClick={() => { setInterval_(o.k); setZoomBars(o.k === "D" ? 150 : o.k === "W" ? 104 : 36); }}>{o.l}</button>
+          ))}
+        </div>
+        <div className="zoomRow">
+          <span>缩放</span>
+          <input type="range" min={minZoom} max={maxZoom} value={N} onChange={(e) => setZoomBars(Number(e.target.value))} />
+          <span>{N}根</span>
+        </div>
+      </div>
+      <canvas ref={canvasRef} height={280} />
+      <div className="chartLegend">
+        <span><i style={{ background: "#2FD675" }} />阳线</span>
+        <span><i style={{ background: "#FF5C5C" }} />阴线</span>
+        <span><i style={{ background: "#5B9DF9" }} />MA50</span>
+        <span><i style={{ background: "#E8A93B" }} />MA150</span>
+        <span><i style={{ background: "#B183FF" }} />MA200</span>
+        {pattern ? (
+          <>
+            <span><i style={{ background: "#FF5C5C", height: 6 }} />止损</span>
+            <span><i style={{ background: "#5BE0D8", height: 6 }} />目标</span>
+          </>
+        ) : (
+          <>
+            <span><i style={{ background: "#2FD675", height: 6 }} />支撑</span>
+            <span><i style={{ background: "#FF5C5C", height: 6 }} />压力</span>
+          </>
+        )}
+      </div>
+    </div>
+  );
+});
+
+function CollapsibleSection({ title, defaultOpen = true, children }) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className="section">
+      <div className="secTitle collapsibleHead" onClick={() => setOpen(!open)}>
+        <span>{title}</span>
+        <span className="collapseIcon">{open ? "\u2212" : "+"}</span>
+      </div>
+      {open && <div className="secBody">{children}</div>}
+    </div>
+  );
+}
+
+
+
+export default function Home() {
+  const [symbolInput, setSymbolInput] = useState("");
+  const [recent, setRecent] = useState([]);
+  const [status, setStatus] = useState("输入股票代码开始分析（数据延迟约几分钟到十几分钟，非逐笔实时）");
+  const [statusErr, setStatusErr] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [data, setData] = useState(null);
+  const [clock, setClock] = useState("");
+  const [askClaudeStatus, setAskClaudeStatus] = useState("");
+  const chartRef = useRef(null);
+  const [copyImgStatus, setCopyImgStatus] = useState("");
+
+  async function copyChartImage() {
+    if (!chartRef.current) return;
+    setCopyImgStatus("处理中...");
+    const result = await chartRef.current.copyImage();
+    if (result.ok && !result.downloaded) setCopyImgStatus("图表已复制，直接粘贴（Ctrl/Cmd+V）给 Claude 即可");
+    else if (result.ok && result.downloaded) setCopyImgStatus("你的浏览器不支持直接复制图片，已改为下载，手动发给 Claude 即可");
+    else setCopyImgStatus("复制失败：" + (result.error || "未知错误"));
+    setTimeout(() => setCopyImgStatus(""), 6000);
+  }
+
+  const [tab, setTab] = useState("swing");
+  const [selectedPatternType, setSelectedPatternType] = useState(null);
+  const [folders, setFolders] = useState([{ id: "default", name: "我的自选", symbols: [] }]);
+  const [alerts, setAlerts] = useState([]);
+  const [alertEmail, setAlertEmail] = useState("");
+  const [alertEnabled, setAlertEnabled] = useState(false);
+  const [alertStatus, setAlertStatus] = useState("");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState("watchlist");
+
+  useEffect(() => {
+    loadWatchlistServer().then((f) => { if (f) setFolders(f); });
+    fetch("/api/alert-settings").then((r) => r.json()).then((d) => {
+      if (d.ok !== false) { setAlertEmail(d.email || ""); setAlertEnabled(!!d.enabled); }
+    }).catch(() => {});
+    refreshAlerts();
+  }, []);
+
+  function refreshAlerts() {
+    fetch("/api/alerts").then((r) => r.json()).then((d) => setAlerts(d.alerts || [])).catch(() => {});
+  }
+
+  function updateFolders(next) {
+    setFolders(next);
+    saveWatchlistServer(next);
+  }
+
+  async function saveAlertSettings() {
+    setAlertStatus("保存中...");
+    try {
+      const res = await fetch("/api/alert-settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: alertEmail, enabled: alertEnabled }),
+      });
+      const d = await res.json();
+      setAlertStatus(d.ok === false ? "未配置数据库，暂时无法保存（见下方说明）" : "已保存");
+    } catch (e) {
+      setAlertStatus("保存失败：" + e.message);
+    }
+  }
+
+  useEffect(() => {
+    const tick = () => setClock(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    try {
+      const r = JSON.parse(localStorage.getItem("recent-symbols") || "[]");
+      setRecent(r);
+    } catch (e) {}
+  }, []);
+
+  function saveRecent(sym) {
+    const list = [sym, ...recent.filter((s) => s !== sym)].slice(0, 8);
+    setRecent(list);
+    try { localStorage.setItem("recent-symbols", JSON.stringify(list)); } catch (e) {}
+  }
+
+  async function runAnalysis(rawSym) {
+    const symbol = (rawSym || symbolInput).trim().toUpperCase();
+    if (!symbol) return;
+    setLoading(true);
+    setData(null);
+    setStatusErr(false);
+    setStatus(`正在获取 ${symbol} 数据...`);
+    try {
+      const res = await fetch(`/api/analyze?symbol=${encodeURIComponent(symbol)}`);
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "请求失败");
+      setData(json);
+      setStatus("");
+      saveRecent(symbol);
+    } catch (e) {
+      setStatusErr(true);
+      setStatus(`获取失败：${e.message}`);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const tf = data ? data.timeframes[tab] : null;
+  const isDayTab = tab === "day";
+  const dayUnavailable = isDayTab && tf && tf.available === false;
+  const actionableBuyPatterns = data ? (data.chartPatterns?.buyPatterns || []).filter((p) => p.fired) : [];
+  const actionableWarnPatterns = data ? (data.chartPatterns?.warnPatterns || []).filter((p) => p.fired) : [];
+
+  async function askClaude() {
+    if (!data || !tf) return;
+    const lines = [];
+    lines.push(`股票：${data.symbol}（${data.name}）`);
+    lines.push(`现价：$${fmt(data.price)}，今日 ${fmtPct(data.dayChangePct)}，本月 ${fmtPct(data.mtdPct)}，今年 ${fmtPct(data.ytdPct)}`);
+    lines.push(`时间：${new Date(data.marketTime).toLocaleString("zh-CN")}（${data.dataDelayNote}）`);
+    lines.push("");
+    lines.push(`价格位置：距52周高点 ${fmtPct(data.location.pctFromHigh52)}，距52周低点 ${fmtPct(data.location.pctFromLow52)}，52周区间位置 ${fmt(data.location.rangePosition52, 0)}%`);
+    lines.push(`成交量：今日/20日均量 ${data.volume.volRatio ? data.volume.volRatio.toFixed(2) + "x" : "—"}，量能状态 ${data.volume.volState}，流动性 ${data.liquidity.label}`);
+    lines.push("");
+    lines.push(`分析维度：${TABS.find((t) => t.key === tab).label}`);
+    lines.push(`Weinstein阶段：${tf.stage?.name || "—"}`);
+    if (tf.location) lines.push(`当前位置：${tf.location.label} — ${tf.location.desc}`);
+    if (tf.structure) lines.push(`结构：${tf.structure.structTxt}，均线排列：${tf.structure.maAlign}`);
+    if (tf.supportResistance) lines.push(`支撑 $${fmt(tf.supportResistance.supVal)} / 压力 $${fmt(tf.supportResistance.resVal)}，是否突破：${tf.supportResistance.isBreakout ? "已放量突破" : tf.supportResistance.isBreakdown ? "已跌破支撑" : "未突破"}`);
+    if (tf.wyckoff) lines.push(`Wyckoff判断：${tf.wyckoff.phase} — ${tf.wyckoff.note}`);
+    if (tf.distributionCheck) lines.push(`出货/洗盘判断：${tf.distributionCheck.verdict}（${(tf.distributionCheck.evidence || []).join(" ")}）`);
+    if (actionableBuyPatterns.length) {
+      lines.push("");
+      lines.push("今日识别到的经典形态机会：");
+      actionableBuyPatterns.slice(0, 3).forEach((p) => {
+        lines.push(`- ${p.type}（${p.confirmed ? "已确认" : "临近触发"}）：买入价 $${fmt(p.buy)}，止损 $${fmt(p.stop)}，目标 $${fmt(p.target)}，风险 ${fmt(p.risk)}%。${p.reason}`);
+      });
+    }
+    if (actionableWarnPatterns.length) {
+      actionableWarnPatterns.slice(0, 2).forEach((p) => {
+        lines.push(`- [规避信号] ${p.type}：${p.reason}`);
+      });
+    }
+    lines.push("");
+    if (tf.gaps && tf.gaps.length) {
+      lines.push("");
+      lines.push("近期跳空缺口：");
+      tf.gaps.forEach((g) => {
+        lines.push(`- ${g.date}（${g.barsAgo}日前）${g.direction} ${fmt(Math.abs(g.gapPct), 1)}%，缺口区间 $${fmt(g.gapBottom)}-$${fmt(g.gapTop)}。${g.filled ? `已于 ${g.filledDate} 回补。` : `尚未回补，距回补还差约 ${fmt(Math.abs(g.distToFillPct), 1)}%。`}`);
+      });
+    }
+    lines.push("");
+    lines.push("以上是我的股票分析工具给出的数据，请结合这些信息帮我分析一下。");
+    const summary = lines.join("\n");
+    try {
+      await navigator.clipboard.writeText(summary);
+      setAskClaudeStatus("已复制分析摘要，Claude 已在新标签页打开，直接粘贴（Ctrl/Cmd+V）提问即可");
+    } catch (e) {
+      setAskClaudeStatus("复制失败，请手动截图或复制页面内容");
+    }
+    window.open("https://claude.ai/new", "_blank");
+    setTimeout(() => setAskClaudeStatus(""), 6000);
+  }
+
+  return (
+    <div className="wrap">
+      <Head><title>股票量价分析终端</title></Head>
+      <header>
+        <button className="hamburgerBtn" onClick={() => setDrawerOpen(true)} aria-label="菜单">☰</button>
+        <h1>量价分析终端 · US</h1>
+        <div className="clock">{clock} (本地)</div>
+      </header>
+
+      {drawerOpen && (
+        <div className="drawerOverlay" onClick={() => setDrawerOpen(false)}>
+          <div className="drawer" onClick={(e) => e.stopPropagation()}>
+            <div className="drawerTabs">
+              <button className={drawerTab === "watchlist" ? "active" : ""} onClick={() => setDrawerTab("watchlist")}>自选股</button>
+              <button className={drawerTab === "alerts" ? "active" : ""} onClick={() => setDrawerTab("alerts")}>预警提醒</button>
+              <button className="drawerClose" onClick={() => setDrawerOpen(false)}>✕</button>
+            </div>
+            <div className="drawerBody">
+              {drawerTab === "watchlist" && (
+                <Watchlist folders={folders} onPick={(s) => { setSymbolInput(s); runAnalysis(s); setDrawerOpen(false); }} onChange={updateFolders} currentSymbol={data ? data.symbol : null} />
+              )}
+              {drawerTab === "alerts" && (
+                <div className="watchlistBox">
+                  <div className="watchlistHeader">
+                    <span>预警提醒</span>
+                    <button className="wlSmallBtn" onClick={refreshAlerts}>刷新</button>
+                  </div>
+                  <div className="alertSettingsRow">
+                    <input
+                      className="alertEmailInput"
+                      placeholder="提醒邮箱地址（发给你自己，需要先填这里）"
+                      value={alertEmail}
+                      onChange={(e) => setAlertEmail(e.target.value)}
+                    />
+                    <label className="alertToggle">
+                      <input type="checkbox" checked={alertEnabled} onChange={(e) => setAlertEnabled(e.target.checked)} />
+                      开启邮件提醒
+                    </label>
+                    <button className="wlSmallBtn" onClick={saveAlertSettings}>保存</button>
+                  </div>
+                  {alertStatus && <div className="note">{alertStatus}</div>}
+                  <div className="note">
+                    触发规则：只扫描"自选股"里的代码；命中经典买法（ID/TR/VCP/动量/52周新高）或经典形态"已确认"（价格放量突破关键位）时触发一条提醒，同一支股票同一种信号3天内不会重复提醒。开启邮件后会同步发到你的邮箱。
+                  </div>
+                  <div className="alertList">
+                    {alerts.length === 0 && <div className="wlEmpty">暂无触发记录</div>}
+                    {alerts.map((a, i) => (
+                      <div key={i} className="signalCard buy">
+                        <div className="signalName">{a.symbol} · {a.type}</div>
+                        <div className="signalRow"><span>触发时价格</span><span>${fmt(a.price)}</span></div>
+                        <div className="signalRow"><span>买入 / 止损 / 目标</span><span>${fmt(a.buy)} / ${fmt(a.stop)} / ${fmt(a.target)}</span></div>
+                        <div className="signalRow"><span>时间</span><span>{new Date(a.at).toLocaleString("zh-CN")}</span></div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="search-row">
+        <input
+          id="symbolInput"
+          placeholder="输入代码 如 AAPL"
+          value={symbolInput}
+          onChange={(e) => setSymbolInput(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && runAnalysis()}
+          autoCapitalize="characters"
+          autoComplete="off"
+        />
+        <button id="goBtn" onClick={() => runAnalysis()} disabled={loading}>分析</button>
+      </div>
+      <div className="recent">
+        {recent.map((s) => (
+          <button key={s} onClick={() => { setSymbolInput(s); runAnalysis(s); }}>{s}</button>
+        ))}
+      </div>
+
+      {status && <div className={"status" + (statusErr ? " err" : "")}>{status}</div>}
+
+      {data && (
+        <div>
+          <div className="priceHead">
+            <div>
+              <div className="sym">{data.symbol}</div>
+              <div className="name">{data.name}</div>
+            </div>
+            <div className="px">
+              <div className="val">${fmt(data.price)}</div>
+              <div className="chgRow">
+                <span className={"chg " + (data.dayChangePct >= 0 ? "up" : "down")}>今日 {fmtPct(data.dayChangePct)}</span>
+                <span className={"chg " + (data.mtdPct >= 0 ? "up" : "down")}>本月 {fmtPct(data.mtdPct)}</span>
+                <span className={"chg " + (data.ytdPct >= 0 ? "up" : "down")}>今年 {fmtPct(data.ytdPct)}</span>
+              </div>
+            </div>
+          </div>
+          <div className="delayNote">{data.exchange} · {new Date(data.marketTime).toLocaleString("zh-CN")} · {data.dataDelayNote}</div>
+
+          <button className="askClaudeBtn" onClick={askClaude}>💬 复制分析摘要 + 问 Claude</button>
+          {askClaudeStatus && <div className="note" style={{ marginBottom: 10 }}>{askClaudeStatus}</div>}
+
+          <CollapsibleSection title={<><span className="num">01·02</span> 价格位置 & 成交量流动性</>}>
+            <div className="twoCol">
+              <div>
+                <div className="colHead">价格位置</div>
+                <div className="row"><div className="k">距52周高点</div><div className="v">{fmtPct(data.location.pctFromHigh52)}（${fmt(data.location.high52)}）</div></div>
+                <div className="row"><div className="k">距52周低点</div><div className="v">{fmtPct(data.location.pctFromLow52)}（${fmt(data.location.low52)}）</div></div>
+                <div className="row"><div className="k">52周区间位置</div><div className="v">{fmt(data.location.rangePosition52, 0)}%</div></div>
+                <div className="row"><div className="k">1/3/6月涨跌</div><div className="v">{fmtPct(data.location.ret1M)} / {fmtPct(data.location.ret3M)} / {fmtPct(data.location.ret6M)}</div></div>
+                <div className="row"><div className="k">1/2/3年涨跌</div><div className="v">{fmtPct(data.location.ret1Y)} / {fmtPct(data.location.ret2Y)} / {fmtPct(data.location.ret3Y)}</div></div>
+              </div>
+              <div>
+                <div className="colHead">成交量 & 流动性</div>
+                <div className="row"><div className="k">今日量/20日均量</div><div className="v">{data.volume.volRatio ? data.volume.volRatio.toFixed(2) + "x" : "—"}</div></div>
+                <div className="row"><div className="k">量能状态</div><div className="v">{data.volume.volState}</div></div>
+                <div className="row"><div className="k">近10日异常放量</div><div className="v">{data.volume.anomDays} 天</div></div>
+                <div className="row"><div className="k">日均成交额</div><div className="v">${fmtBig(data.liquidity.avgDollarVol)}</div></div>
+                <div className="row"><div className="k">流动性</div><div className="v">{data.liquidity.label}</div></div>
+              </div>
+            </div>
+          </CollapsibleSection>
+
+          <div className="tabs">
+            {TABS.map((t) => (
+              <button key={t.key} className={"tab" + (tab === t.key ? " active" : "")} onClick={() => setTab(t.key)}>{t.label}</button>
+            ))}
+          </div>
+
+          {dayUnavailable ? (
+            <div className="section"><div className="note">{tf.note}</div></div>
+          ) : (
+            <>
+              <StageGauge stage={tf.stage} />
+
+              {tab === "swing" && tf.location && (
+                <div className={"locationBadge loc-" + tf.location.key}>
+                  <div className="locLabel">当前位置：{tf.location.label}</div>
+                  <div className="locDesc">{tf.location.desc}</div>
+                </div>
+              )}
+
+              <CollapsibleSection title={<><span className="num">03·04</span> 结构排列 & 支撑压力/Wyckoff</>}>
+                <div className="note">
+                  {tab === "long" && "基于近2年（约500交易日），均线用 MA50/MA200。"}
+                  {tab === "swing" && "基于近7个月（约150交易日），均线用 MA20/MA50。"}
+                  {tab === "day" && "基于今日盘中5分钟K线（延迟数据）。"}
+                </div>
+                <div className="twoCol">
+                  <div>
+                    <div className="colHead">结构 & 排列</div>
+                    {isDayTab && (
+                      <>
+                        <div className="row"><div className="k">开/高/低</div><div className="v">${fmt(tf.sessionOpen)} / ${fmt(tf.sessionHigh)} / ${fmt(tf.sessionLow)}</div></div>
+                        <div className="row"><div className="k">VWAP</div><div className="v">${fmt(tf.vwap)}（{fmtPct(tf.priceVsVwapPct)}）</div></div>
+                      </>
+                    )}
+                    <div className="row"><div className="k">结构判断</div><div className="v">{tf.structure.structTxt}</div></div>
+                    <div className="row"><div className="k">{isDayTab ? "日内区间" : "均线排列"}</div><div className="v">{tf.structure.maAlign}</div></div>
+                    {!isDayTab && (
+                      <div>
+                        {tf.patterns.map((p, i) => (
+                          <span key={i} className={"tag" + (p.conf === "高" ? " hi" : p.conf === "中" ? " warn" : "")}>
+                            {p.name}{p.conf !== "—" ? " · " + p.conf : ""}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div>
+                    <div className="colHead">支撑压力 · Wyckoff</div>
+                    <div className="row"><div className="k">支撑 / 压力</div><div className="v">${fmt(tf.supportResistance.supVal)} / ${fmt(tf.supportResistance.resVal)}</div></div>
+                    <div className="row"><div className="k">是否突破</div><div className="v">
+                      {tf.supportResistance.isBreakout ? <span className="up">已放量突破</span> : tf.supportResistance.isBreakdown ? <span className="down">已跌破支撑</span> : "未突破"}
+                    </div></div>
+                    <div className="row"><div className="k">Wyckoff</div><div className="v">{tf.wyckoff.phase}</div></div>
+                    <div className="note">{tf.wyckoff.note}</div>
+                  </div>
+                </div>
+              </CollapsibleSection>
+
+              {tab === "swing" && tf.distributionCheck && (
+                <div className="section">
+                  <div className="secTitle"><span className="num">·</span> 出货 vs 洗盘 判断</div>
+                  <div className={"decisionBox " + tf.distributionCheck.verdictClass}>
+                    <div className="verdict" style={{ fontSize: 15 }}>{tf.distributionCheck.verdict}</div>
+                  </div>
+                  {tf.distributionCheck.evidence.map((e, i) => (
+                    <div key={i} className="note" style={{ marginTop: i === 0 ? 10 : 4 }}>• {e}</div>
+                  ))}
+                  <div className="note" style={{ marginTop: 8 }}>基于日线量价的 Effort vs Result 测试（放量异动出现在高位还是低位、之后有没有延续），无法做到逐笔盘口级别的判断，仅供参考。</div>
+                </div>
+              )}
+
+              {tab === "swing" && tf.gaps && tf.gaps.length > 0 && (
+                <div className="section">
+                  <div className="secTitle"><span className="num">·</span> 跳空缺口</div>
+                  {tf.gaps.map((g, i) => (
+                    <div key={i} className="row">
+                      <div className="k">{g.date}（{g.barsAgo}日前）{g.direction} {fmt(Math.abs(g.gapPct), 1)}%</div>
+                      <div className="v">
+                        ${fmt(g.gapBottom)}-${fmt(g.gapTop)}
+                        {g.filled ? <span className="up"> · 已回补</span> : <span className="down"> · 未回补（差{fmt(Math.abs(g.distToFillPct), 1)}%）</span>}
+                      </div>
+                    </div>
+                  ))}
+                  <div className="note">缺口不一定会回补，趋势极强时可能长期不补；仅供参考。</div>
+                </div>
+              )}
+
+              <div className="section">
+                <div className="secTitle"><span className="num">05</span> 操作手册 · {TABS.find((t) => t.key === tab).label}</div>
+
+                {tab === "swing" && tf.bottomReversalChecklist && (
+                  <div className="signalsBox">
+                    <div className="signalsTitle">底部反转检验清单</div>
+                    {tf.bottomReversalChecklist.checklist.map((item, i) => (
+                      <div key={i} className="checklistRow">
+                        <span className={"checkMark " + (item.pass === true ? "yes" : item.pass === false ? "no" : "pending")}>
+                          {item.pass === true ? "✓" : item.pass === false ? "✕" : "…"}
+                        </span>
+                        <div>
+                          <div className="checklistQ">{i + 1}. {item.q}</div>
+                          <div className="checklistDetail">{item.detail}</div>
+                        </div>
+                      </div>
+                    ))}
+                    <div className={"decisionBox " + tf.bottomReversalChecklist.verdictClass} style={{ marginTop: 10 }}>
+                      <div className="verdict">{tf.bottomReversalChecklist.verdict}</div>
+                      {tf.bottomReversalChecklist.buy && (
+                        <div className="metrics">
+                          <div className="metric"><div className="k">买入参考价</div><div className="v">${fmt(tf.bottomReversalChecklist.buy)}</div></div>
+                          <div className="metric"><div className="k">止损价</div><div className="v">${fmt(tf.bottomReversalChecklist.stop)}</div></div>
+                          <div className="metric"><div className="k">目标价</div><div className="v">${fmt(tf.bottomReversalChecklist.target)}</div></div>
+                        </div>
+                      )}
+                    </div>
+                    <div className="note">仅适用于"可能正在筑底/反转"的场景（对已经在强趋势中的股票参考意义有限），六项里前五项基本通过 + 第六项突破站稳，才算真正确认。</div>
+                  </div>
+                )}
+
+                {tab === "swing" && tf.topReversalChecklist && (
+                  <div className="signalsBox">
+                    <div className="signalsTitle">顶部反转检验清单（做空/规避依据）</div>
+                    {tf.topReversalChecklist.checklist.map((item, i) => (
+                      <div key={i} className="checklistRow">
+                        <span className={"checkMark " + (item.pass === true ? "yes" : item.pass === false ? "no" : "pending")}>
+                          {item.pass === true ? "✓" : item.pass === false ? "✕" : "…"}
+                        </span>
+                        <div>
+                          <div className="checklistQ">{i + 1}. {item.q}</div>
+                          <div className="checklistDetail">{item.detail}</div>
+                        </div>
+                      </div>
+                    ))}
+                    <div className={"decisionBox " + tf.topReversalChecklist.verdictClass} style={{ marginTop: 10 }}>
+                      <div className="verdict">{tf.topReversalChecklist.verdict}</div>
+                      {tf.topReversalChecklist.sellRef && (
+                        <div className="metrics">
+                          <div className="metric"><div className="k">做空/清仓参考价</div><div className="v">${fmt(tf.topReversalChecklist.sellRef)}</div></div>
+                          <div className="metric"><div className="k">止损价（上方）</div><div className="v">${fmt(tf.topReversalChecklist.stop)}</div></div>
+                          <div className="metric"><div className="k">目标价（下方）</div><div className="v">${fmt(tf.topReversalChecklist.target)}</div></div>
+                        </div>
+                      )}
+                    </div>
+                    <div className="note">仅适用于"可能正在见顶/派发"的场景，六项里前五项基本通过 + 第六项跌破站稳，才算真正确认。多头仓位在此建议规避或减仓；做空仅供有相应经验和风险承受能力的交易者参考。</div>
+                  </div>
+                )}
+
+                {tab === "swing" && tf.classicSignals && (
+                  <div className="signalsBox">
+                    <div className="signalsTitle">经典买点信号（ID / TR / VCP / 动量 / 52周新高）</div>
+                    {tf.classicSignals.todaySignal ? (
+                      <div className="signalCard buy">
+                        <div className="signalName">{tf.classicSignals.todaySignal.label}</div>
+                        <div className="signalRow"><span>买入价</span><span>${fmt(tf.classicSignals.todaySignal.buy)}</span></div>
+                        <div className="signalRow"><span>止损价</span><span>${fmt(tf.classicSignals.todaySignal.stop)}</span></div>
+                        <div className="signalRow"><span>风险</span><span>{fmt(tf.classicSignals.todaySignal.risk)}%</span></div>
+                        <div className="signalRow"><span>2R目标</span><span>${fmt(tf.classicSignals.todaySignal.target2R)}</span></div>
+                      </div>
+                    ) : tf.classicSignals.riskyToday ? (
+                      <div className="signalCard warn">
+                        <div className="signalName">{tf.classicSignals.riskyToday.label} · 风险偏大</div>
+                        <div className="signalRow"><span>买入价</span><span>${fmt(tf.classicSignals.riskyToday.buy)}</span></div>
+                        <div className="signalRow"><span>止损价</span><span>${fmt(tf.classicSignals.riskyToday.stop)}</span></div>
+                        <div className="signalRow"><span>风险</span><span>{fmt(tf.classicSignals.riskyToday.risk)}%（超过7%上限，建议减小仓位或等更紧凑的结构）</span></div>
+                      </div>
+                    ) : (
+                      <div className="note">今日没有触发新的低成本买点信号。</div>
+                    )}
+                    {tf.classicSignals.liveStatus && (
+                      <div className={"signalCard status-" + tf.classicSignals.liveStatus.status}>
+                        <div className="signalName">持仓状态跟踪（{tf.classicSignals.liveStatus.barsAgo}个交易日前的 {tf.classicSignals.liveStatus.label} 信号）</div>
+                        <div className="signalRow"><span>状态</span><span>{tf.classicSignals.liveStatus.status}</span></div>
+                        <div className="signalRow"><span>买入价 / 止损价 / 2R目标</span><span>${fmt(tf.classicSignals.liveStatus.buy)} / ${fmt(tf.classicSignals.liveStatus.stop)} / ${fmt(tf.classicSignals.liveStatus.target2R)}</span></div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(() => {
+                  const buyList = actionableBuyPatterns.slice(0, 2);
+                  const warnList = actionableWarnPatterns.slice(0, 1);
+                  if (buyList.length === 0 && warnList.length === 0) {
+                    return (
+                      <div className="signalsBox">
+                        <div className="signalsTitle">今日经典形态机会</div>
+                        <div className="note">今天没有识别到明确的经典形态买入/规避信号，参考上面04的结论即可。</div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="signalsBox">
+                      <div className="signalsTitle">今日经典形态机会</div>
+                      <div className="note" style={{ marginBottom: 8 }}>点击下面的卡片，图表会高亮对应形态的区间和止损/目标线。</div>
+                      {buyList.map((p, i) => (
+                        <div
+                          key={i}
+                          className={"signalCard clickable" + (p.confirmed ? " buy" : " warn") + ((selectedPatternType || buyList[0].type) === p.type ? " selected" : "")}
+                          onClick={() => setSelectedPatternType(p.type)}
+                        >
+                          <div className="signalName">{p.type}{p.confirmed ? " · 已确认（放量突破）" : " · 临近触发"}</div>
+                          <div className="signalRow"><span>买入价</span><span>${fmt(p.buy)}</span></div>
+                          <div className="signalRow"><span>止损价</span><span>${fmt(p.stop)}</span></div>
+                          <div className="signalRow"><span>目标价</span><span>${fmt(p.target)}</span></div>
+                          <div className="signalRow"><span>风险</span><span>{fmt(p.risk)}%</span></div>
+                          <div className="note">{p.reason} 若价格跌破 ${fmt(p.stop)}，形态视为失效，应离场观望。</div>
+                        </div>
+                      ))}
+                      {warnList.map((p, i) => (
+                        <div key={"w" + i} className={"signalCard" + (p.breakdown ? " down" : " warn")}>
+                          <div className="signalName">{p.type}{p.breakdown ? " · 已跌破颈线，规避" : " · 临近破位，谨慎"}</div>
+                          <div className="note">{p.reason}</div>
+                        </div>
+                      ))}
+                      <div className="note">形态基于价格拐点算法识别，仅展示今日已触发/临近触发的，仅供参考，建议结合下方图表复核。</div>
+                    </div>
+                  );
+                })()}
+
+                {!isDayTab && <Chart ref={chartRef} chart={data.chart} sup={tf.supportResistance.supVal} res={tf.supportResistance.resVal} pattern={actionableBuyPatterns.find((p) => p.type === selectedPatternType) || actionableBuyPatterns[0]} />}
+                {!isDayTab && (
+                  <div style={{ marginTop: 10 }}>
+                    <button className="askClaudeBtn" onClick={copyChartImage}>📋 复制图表截图（可直接粘贴给 Claude）</button>
+                    {copyImgStatus && <div className="note">{copyImgStatus}</div>}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      <div className="disclaimer">数据来自 Yahoo Finance（延迟数据，非投资建议）。形态/阶段/日内判断为规则算法近似，请结合自身判断与风险管理。</div>
+    </div>
+  );
+}
