@@ -184,7 +184,7 @@ function resampleOHLC(chart, offset, mode) {
   return { dates: rDates, open: rOpen, high: rHigh, low: rLow, close: rClose, ma50: rMa50, ma150: rMa150, ma200: rMa200, volume: rVol, indexMap };
 }
 
-const Chart = forwardRef(function Chart({ chart, sup, res, pattern }, ref) {
+const Chart = forwardRef(function Chart({ chart, sup, res, pattern, markers, forceInterval }, ref) {
 
   const canvasRef = useRef(null);
 
@@ -225,8 +225,9 @@ const Chart = forwardRef(function Chart({ chart, sup, res, pattern }, ref) {
     },
   }));
 
-  const [interval_, setInterval_] = useState("D");
+  const [interval_, setInterval_] = useState(forceInterval || "D");
   const [zoomBars, setZoomBars] = useState(150);
+  useEffect(() => { if (forceInterval) setInterval_(forceInterval); }, [forceInterval]);
 
   const resampled = resampleOHLC(chart, chart.offset, interval_);
   const totalBars = resampled.dates.length;
@@ -363,6 +364,26 @@ const Chart = forwardRef(function Chart({ chart, sup, res, pattern }, ref) {
       });
     }
 
+    // buy/sell transaction markers
+    if (markers && markers.length) {
+      const firstIdxMap = idxMap[0];
+      markers.forEach((m) => {
+        const rel = m.chartIdx - firstIdxMap;
+        if (rel < 0 || rel >= N) return;
+        const px = x(rel);
+        const isBuy = m.type === "buy";
+        const py = y(m.price);
+        ctx.beginPath();
+        if (isBuy) { ctx.moveTo(px, py + 8); ctx.lineTo(px - 6, py + 16); ctx.lineTo(px + 6, py + 16); }
+        else { ctx.moveTo(px, py - 8); ctx.lineTo(px - 6, py - 16); ctx.lineTo(px + 6, py - 16); }
+        ctx.closePath();
+        ctx.fillStyle = isBuy ? "#2FD675" : "#FF5C5C";
+        ctx.fill();
+        ctx.font = "9px monospace";
+        ctx.fillText((isBuy ? "B " : "S ") + m.price.toFixed(2), px + 8, isBuy ? py + 20 : py - 12);
+      });
+    }
+
     // x-axis date labels
     ctx.fillStyle = "#7C8494";
     ctx.font = "10px monospace";
@@ -374,10 +395,11 @@ const Chart = forwardRef(function Chart({ chart, sup, res, pattern }, ref) {
       ctx.fillText(label, x(i), axisTop + 10);
     }
     ctx.textAlign = "left";
-  }, [chart, sup, res, pattern, interval_, N]);
+  }, [chart, sup, res, pattern, markers, interval_, N]);
 
   return (
     <div className="chartWrap">
+      {!forceInterval && (
       <div className="chartControls">
         <div className="intervalToggle">
           {[{ k: "D", l: "日线" }, { k: "W", l: "周线" }, { k: "M", l: "月线" }].map((o) => (
@@ -390,6 +412,7 @@ const Chart = forwardRef(function Chart({ chart, sup, res, pattern }, ref) {
           <span>{N}根</span>
         </div>
       </div>
+      )}
       <canvas ref={canvasRef} height={280} />
       <div className="chartLegend">
         <span><i style={{ background: "#2FD675" }} />阳线</span>
@@ -428,6 +451,117 @@ function CollapsibleSection({ title, defaultOpen = true, children }) {
 
 
 
+function AnalysisTab({ data, tf, summary, txnForm, setTxnForm, onAdd, onDelete, txnStatus, chartMode, setChartMode }) {
+  const price = data.price;
+  const { txns, shares, avgCost, realizedPnl } = summary;
+  const unrealizedPnl = avgCost !== null ? (price - avgCost) * shares : null;
+  const unrealizedPct = avgCost !== null ? ((price - avgCost) / avgCost) * 100 : null;
+  const chip = tf.chipDistribution;
+  const macdRsi = tf.macdRsi;
+
+  const markers = txns.map((t) => {
+    const idx = data.chart.dates.findIndex((d) => d.slice(0, 10) >= t.date.slice(0, 10));
+    return { ...t, chartIdx: idx === -1 ? data.chart.dates.length - 1 : idx };
+  });
+
+  return (
+    <div>
+      <div className="section">
+        <div className="secTitle">持仓记录</div>
+        <div className="twoCol">
+          <div>
+            <div className="row"><div className="k">持有股数</div><div className="v">{shares || 0}</div></div>
+            <div className="row"><div className="k">平均成本</div><div className="v">{avgCost !== null ? "$" + fmt(avgCost) : "—"}</div></div>
+          </div>
+          <div>
+            <div className="row"><div className="k">浮动盈亏</div><div className="v">{unrealizedPnl !== null ? <span className={unrealizedPnl >= 0 ? "up" : "down"}>${fmt(unrealizedPnl)}（{fmtPct(unrealizedPct)}）</span> : "—"}</div></div>
+            <div className="row"><div className="k">已实现盈亏</div><div className="v"><span className={realizedPnl >= 0 ? "up" : "down"}>${fmt(realizedPnl)}</span></div></div>
+          </div>
+        </div>
+
+        <div className="txnForm">
+          <select value={txnForm.type} onChange={(e) => setTxnForm({ ...txnForm, type: e.target.value })}>
+            <option value="buy">买入</option>
+            <option value="sell">卖出</option>
+          </select>
+          <input type="number" placeholder="价格" value={txnForm.price} onChange={(e) => setTxnForm({ ...txnForm, price: e.target.value })} />
+          <input type="number" placeholder="股数" value={txnForm.shares} onChange={(e) => setTxnForm({ ...txnForm, shares: e.target.value })} />
+          <input type="date" value={txnForm.date} onChange={(e) => setTxnForm({ ...txnForm, date: e.target.value })} />
+          <button className="wlSmallBtn" onClick={onAdd}>+ 记录</button>
+        </div>
+        {txnStatus && <div className="note">{txnStatus}</div>}
+
+        {txns.length > 0 && (
+          <div style={{ marginTop: 10 }}>
+            {txns.slice().reverse().map((t) => (
+              <div key={t.id} className="row">
+                <div className="k">{t.date.slice(0, 10)} · {t.type === "buy" ? "买入" : "卖出"}</div>
+                <div className="v">${fmt(t.price)} × {t.shares} <i className="wlDelete" style={{ marginLeft: 8, cursor: "pointer" }} onClick={() => onDelete(t.id)}>删除</i></div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {avgCost !== null && (
+        <div className="section">
+          <div className="secTitle">基于成本价的目标 / 压力判断</div>
+          <div className="row"><div className="k">成本价</div><div className="v">${fmt(avgCost)}</div></div>
+          <div className="row"><div className="k">最近支撑 / 压力</div><div className="v">${fmt(tf.supportResistance.supVal)} / ${fmt(tf.supportResistance.resVal)}</div></div>
+          <div className="row"><div className="k">现价相对成本</div><div className="v"><span className={price >= avgCost ? "up" : "down"}>{fmtPct(((price - avgCost) / avgCost) * 100)}</span></div></div>
+          <div className="note">
+            {price < tf.supportResistance.supVal
+              ? `现价已跌破最近支撑 $${fmt(tf.supportResistance.supVal)}，结构转弱，建议重新评估止损。`
+              : price >= tf.supportResistance.resVal
+              ? `现价已到达/突破压力位 $${fmt(tf.supportResistance.resVal)}，可参考该压力位上方作为分批止盈参考，或持有观察能否继续突破。`
+              : `现价在支撑 $${fmt(tf.supportResistance.supVal)} 与压力 $${fmt(tf.supportResistance.resVal)} 之间运行，压力位可作为初步目标参考。`}
+          </div>
+        </div>
+      )}
+
+      <div className="section">
+        <div className="secTitle">图表（买卖点标记）</div>
+        <div className="intervalToggle" style={{ marginBottom: 8 }}>
+          {[{ k: "D", l: "日线" }, { k: "W", l: "周线" }, { k: "M", l: "月线" }].map((o) => (
+            <button key={o.k} className={chartMode === o.k ? "active" : ""} onClick={() => setChartMode(o.k)}>{o.l}</button>
+          ))}
+        </div>
+        <Chart chart={data.chart} sup={tf.supportResistance.supVal} res={tf.supportResistance.resVal} markers={markers} forceInterval={chartMode} />
+      </div>
+
+      <div className="section">
+        <div className="secTitle">持仓后每日复核（四项）</div>
+        <div className="checklistRow">
+          <div>
+            <div className="checklistQ">1. 异动 Effort vs Result</div>
+            <div className="checklistDetail">{tf.distributionCheck ? tf.distributionCheck.verdict : "暂无明显放量异动"}</div>
+          </div>
+        </div>
+        <div className="checklistRow">
+          <div>
+            <div className="checklistQ">2. 形态是否破位/突破</div>
+            <div className="checklistDetail">{tf.supportResistance.isBreakout ? "已放量突破压力位" : tf.supportResistance.isBreakdown ? "已跌破支撑位，需警惕" : "未突破也未破位，区间内运行"}</div>
+          </div>
+        </div>
+        <div className="checklistRow">
+          <div>
+            <div className="checklistQ">3. MACD / RSI</div>
+            <div className="checklistDetail">MACD：{macdRsi ? macdRsi.macdRead : "—"}；RSI：{macdRsi ? macdRsi.rsiRead : "—"}</div>
+          </div>
+        </div>
+        <div className="checklistRow">
+          <div>
+            <div className="checklistQ">4. 筹码分布</div>
+            <div className="checklistDetail">
+              {chip ? `近${chip.lookback}日筹码密集区约 $${fmt(chip.peakPrice)}；当前价格下方筹码占比约 ${fmt(chip.profitRatio, 0)}%（获利盘参考，非精确逐笔数据，仅作辅助判断）。` : "数据不足"}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function Home() {
   const [symbolInput, setSymbolInput] = useState("");
   const [recent, setRecent] = useState([]);
@@ -451,6 +585,78 @@ export default function Home() {
   }
 
   const [tab, setTab] = useState("swing");
+  const [mainTab, setMainTab] = useState("basic");
+  const [positions, setPositions] = useState({});
+  const [txnForm, setTxnForm] = useState({ type: "buy", price: "", shares: "", date: "" });
+  const [txnStatus, setTxnStatus] = useState("");
+  const [chartMode, setChartMode] = useState("D");
+
+  async function loadPositions(symbol) {
+    try {
+      const res = await fetch(`/api/positions?symbol=${encodeURIComponent(symbol)}`);
+      const d = await res.json();
+      if (d.ok) setPositions((p) => ({ ...p, [symbol]: d.transactions }));
+    } catch (e) {}
+  }
+
+  async function addTransaction(symbol) {
+    if (!txnForm.price || !txnForm.shares) { setTxnStatus("请填写价格和股数"); return; }
+    setTxnStatus("保存中...");
+    try {
+      const res = await fetch("/api/positions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          symbol, type: txnForm.type, price: txnForm.price, shares: txnForm.shares,
+          date: txnForm.date ? new Date(txnForm.date).toISOString() : new Date().toISOString(),
+        }),
+      });
+      const d = await res.json();
+      if (d.ok) {
+        setPositions((p) => ({ ...p, [symbol]: d.transactions }));
+        setTxnForm({ type: "buy", price: "", shares: "", date: "" });
+        setTxnStatus("已记录");
+      } else {
+        setTxnStatus(d.error || "未配置数据库，无法保存");
+      }
+    } catch (e) {
+      setTxnStatus("保存失败：" + e.message);
+    }
+    setTimeout(() => setTxnStatus(""), 4000);
+  }
+
+  async function deleteTransaction(symbol, id) {
+    try {
+      const res = await fetch("/api/positions", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbol, id }),
+      });
+      const d = await res.json();
+      if (d.ok) setPositions((p) => ({ ...p, [symbol]: d.transactions }));
+    } catch (e) {}
+  }
+
+  function positionSummary(symbol) {
+    const txns = positions[symbol] || [];
+    let shares = 0, cost = 0;
+    const realized = [];
+    let realizedPnl = 0;
+    for (const t of txns) {
+      if (t.type === "buy") {
+        cost += t.price * t.shares;
+        shares += t.shares;
+      } else {
+        const avgCostBefore = shares > 0 ? cost / shares : 0;
+        realizedPnl += (t.price - avgCostBefore) * t.shares;
+        cost -= avgCostBefore * t.shares;
+        shares -= t.shares;
+      }
+    }
+    const avgCost = shares > 0 ? cost / shares : null;
+    return { txns, shares, avgCost, realizedPnl };
+  }
+
   const [selectedPatternType, setSelectedPatternType] = useState(null);
   const [folders, setFolders] = useState([{ id: "default", name: "我的自选", symbols: [] }]);
   const [alerts, setAlerts] = useState([]);
@@ -524,6 +730,7 @@ export default function Home() {
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "请求失败");
       setData(json);
+      loadPositions(json.symbol);
       setStatus("");
       saveRecent(symbol);
     } catch (e) {
@@ -637,11 +844,16 @@ export default function Home() {
                   <div className="alertList">
                     {alerts.length === 0 && <div className="wlEmpty">暂无触发记录</div>}
                     {alerts.map((a, i) => (
-                      <div key={i} className="signalCard buy">
+                      <div
+                        key={i}
+                        className="signalCard buy clickable"
+                        onClick={() => { setSymbolInput(a.symbol); runAnalysis(a.symbol); setDrawerOpen(false); }}
+                      >
                         <div className="signalName">{a.symbol} · {a.type}</div>
                         <div className="signalRow"><span>触发时价格</span><span>${fmt(a.price)}</span></div>
                         <div className="signalRow"><span>买入 / 止损 / 目标</span><span>${fmt(a.buy)} / ${fmt(a.stop)} / ${fmt(a.target)}</span></div>
                         <div className="signalRow"><span>时间</span><span>{new Date(a.at).toLocaleString("zh-CN")}</span></div>
+                        <div className="note">点击查看这支股票的完整分析</div>
                       </div>
                     ))}
                   </div>
@@ -693,6 +905,26 @@ export default function Home() {
           <button className="askClaudeBtn" onClick={askClaude}>💬 复制分析摘要 + 问 Claude</button>
           {askClaudeStatus && <div className="note" style={{ marginBottom: 10 }}>{askClaudeStatus}</div>}
 
+          <div className="mainTabs">
+            <button className={mainTab === "basic" ? "active" : ""} onClick={() => setMainTab("basic")}>基础</button>
+            <button className={mainTab === "analysis" ? "active" : ""} onClick={() => setMainTab("analysis")}>分析（持仓）</button>
+          </div>
+
+          {mainTab === "analysis" ? (
+            <AnalysisTab
+              data={data}
+              tf={data.timeframes.swing}
+              summary={positionSummary(data.symbol)}
+              txnForm={txnForm}
+              setTxnForm={setTxnForm}
+              onAdd={() => addTransaction(data.symbol)}
+              onDelete={(id) => deleteTransaction(data.symbol, id)}
+              txnStatus={txnStatus}
+              chartMode={chartMode}
+              setChartMode={setChartMode}
+            />
+          ) : (
+          <>
           <CollapsibleSection title={<><span className="num">01·02</span> 价格位置 & 成交量流动性</>}>
             <div className="twoCol">
               <div>
@@ -768,6 +1000,12 @@ export default function Home() {
                     </div></div>
                     <div className="row"><div className="k">Wyckoff</div><div className="v">{tf.wyckoff.phase}</div></div>
                     <div className="note">{tf.wyckoff.note}</div>
+                    {tf.macdRsi && (
+                      <>
+                        <div className="row"><div className="k">MACD</div><div className="v">{tf.macdRsi.macdRead}</div></div>
+                        <div className="row"><div className="k">RSI(14)</div><div className="v">{tf.macdRsi.rsiRead}</div></div>
+                      </>
+                    )}
                   </div>
                 </div>
               </CollapsibleSection>
@@ -940,6 +1178,8 @@ export default function Home() {
                 )}
               </div>
             </>
+          )}
+          </>
           )}
         </div>
       )}
