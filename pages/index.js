@@ -972,6 +972,29 @@ export default function Home() {
             ))}
           </div>
 
+          {tab === "swing" && data.timeframes.swing.livermore && (
+            <div className="section" style={{ borderColor: "var(--gold)" }}>
+              <div className="secTitle">利弗莫尔趋势交易信号</div>
+              {(() => {
+                const lm = data.timeframes.swing.livermore;
+                return (
+                  <>
+                    <div className={"decisionBox " + lm.verdictClass}>
+                      <div className="verdict">{lm.stepLabel}</div>
+                      <div className="reason">{lm.note}</div>
+                      <div className="metrics">
+                        <div className="metric"><div className="k">关键点位</div><div className="v">${fmt(lm.keyResistance)}</div></div>
+                        <div className="metric"><div className="k">{lm.step >= 4 ? "移动止损" : "止损/参考支撑"}</div><div className="v">{lm.stop ? "$" + fmt(lm.stop) : "—"}</div></div>
+                        <div className="metric"><div className="k">买入参考</div><div className="v">{lm.buy ? "$" + fmt(lm.buy) : "—"}</div></div>
+                      </div>
+                    </div>
+                    <div className="note">五步法：①放量突破关键点轻仓试仓 → ②回踩不破趋势确认 → ③浮盈金字塔加仓 → ④移动止损守利润 → ⑤跌破关键点清仓离场。只顺大势，不抄底，不满仓赌，硬性止损。</div>
+                  </>
+                );
+              })()}
+            </div>
+          )}
+
           <CollapsibleSection title={<><span className="num">02</span> 技术面 · {TABS.find((t) => t.key === tab).label}</>} defaultOpen={false}>
           {dayUnavailable ? (
             <div className="section"><div className="note">{tf.note}</div></div>
@@ -1191,7 +1214,21 @@ export default function Home() {
                   );
                 })()}
 
-                {!isDayTab && <Chart ref={chartRef} chart={data.chart} sup={tf.supportResistance.supVal} res={tf.supportResistance.resVal} pattern={actionableBuyPatterns.find((p) => p.type === selectedPatternType) || actionableBuyPatterns[0]} />}
+                {!isDayTab && (
+                  <Chart
+                    ref={chartRef}
+                    chart={data.chart}
+                    sup={tf.supportResistance.supVal}
+                    res={tf.supportResistance.resVal}
+                    pattern={
+                      actionableBuyPatterns.find((p) => p.type === selectedPatternType) ||
+                      actionableBuyPatterns[0] ||
+                      (tab === "swing" && tf.livermore
+                        ? { points: [{ i: tf.livermore.keyPointIdx, price: tf.livermore.keyResistance, label: "关键点" }], stop: tf.livermore.stop, buy: tf.livermore.buy }
+                        : undefined)
+                    }
+                  />
+                )}
                 {!isDayTab && (
                   <div style={{ marginTop: 10 }}>
                     <button className="askClaudeBtn" onClick={copyChartImage}>📋 复制图表截图（可直接粘贴给 Claude）</button>
