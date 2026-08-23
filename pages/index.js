@@ -461,7 +461,10 @@ function AnalysisTab({ data, tf, summary, txnForm, setTxnForm, onAdd, onDelete, 
 
   const markers = txns.map((t) => {
     const idx = data.chart.dates.findIndex((d) => d.slice(0, 10) >= t.date.slice(0, 10));
-    return { ...t, chartIdx: idx === -1 ? data.chart.dates.length - 1 : idx };
+    const localIdx = idx === -1 ? data.chart.dates.length - 1 : idx;
+    // idxMap inside <Chart> is expressed in full-series indices (chart.offset + local index),
+    // so marker positions must be converted the same way or they land off-canvas.
+    return { ...t, chartIdx: localIdx + (data.chart.offset || 0) };
   });
 
   return (
@@ -530,33 +533,65 @@ function AnalysisTab({ data, tf, summary, txnForm, setTxnForm, onAdd, onDelete, 
       </div>
 
       <div className="section">
-        <div className="secTitle">持仓后每日复核（四项）</div>
-        <div className="checklistRow">
-          <div>
-            <div className="checklistQ">1. 异动 Effort vs Result</div>
-            <div className="checklistDetail">{tf.distributionCheck ? tf.distributionCheck.verdict : "暂无明显放量异动"}</div>
-          </div>
-        </div>
-        <div className="checklistRow">
-          <div>
-            <div className="checklistQ">2. 形态是否破位/突破</div>
-            <div className="checklistDetail">{tf.supportResistance.isBreakout ? "已放量突破压力位" : tf.supportResistance.isBreakdown ? "已跌破支撑位，需警惕" : "未突破也未破位，区间内运行"}</div>
-          </div>
-        </div>
-        <div className="checklistRow">
-          <div>
-            <div className="checklistQ">3. MACD / RSI</div>
-            <div className="checklistDetail">MACD：{macdRsi ? macdRsi.macdRead : "—"}；RSI：{macdRsi ? macdRsi.rsiRead : "—"}</div>
-          </div>
-        </div>
-        <div className="checklistRow">
-          <div>
-            <div className="checklistQ">4. 筹码分布</div>
-            <div className="checklistDetail">
-              {chip ? `近${chip.lookback}日筹码密集区约 $${fmt(chip.peakPrice)}；当前价格下方筹码占比约 ${fmt(chip.profitRatio, 0)}%（获利盘参考，非精确逐笔数据，仅作辅助判断）。` : "数据不足"}
-            </div>
-          </div>
-        </div>
+        <div className="secTitle">持仓后每日复核（深度版）</div>
+        {(() => {
+          const dc = tf.distributionCheck;
+          const item1Pass = dc && dc.verdictClass === "buy" ? true : dc && dc.verdictClass === "avoid" ? false : null;
+          const item2Pass = tf.supportResistance.isBreakout ? true : tf.supportResistance.isBreakdown ? false : null;
+          const macdBullish = macdRsi && macdRsi.macdNow != null && macdRsi.sigNow != null ? macdRsi.macdNow >= macdRsi.sigNow : null;
+          const rsiOverbought = macdRsi && macdRsi.rsiNow != null ? macdRsi.rsiNow >= 70 : false;
+          const rsiOversold = macdRsi && macdRsi.rsiNow != null ? macdRsi.rsiNow <= 30 : false;
+          const item3Pass = macdBullish === null ? null : macdBullish && !rsiOverbought ? true : !macdBullish && !rsiOversold ? false : null;
+          const item4Pass = chip ? (chip.profitRatio >= 65 ? true : chip.profitRatio <= 35 ? false : null) : null;
+          const items = [
+            {
+              q: "1. 异动 Effort vs Result",
+              pass: item1Pass,
+              detail: `${dc ? dc.verdict : "暂无明显放量异动"}。今日量能：${data.volume.volRatio ? data.volume.volRatio.toFixed(2) + "x均量" : "—"}（${data.volume.volState}），今日涨跌 ${fmtPct(data.dayChangePct)}——看放出的量能和当天涨跌幅度是否匹配，量大但价格不动或反向，是最需要警惕的背离信号。`,
+            },
+            {
+              q: "2. 形态破位 / 突破",
+              pass: item2Pass,
+              detail: `支撑 $${fmt(tf.supportResistance.supVal)} / 压力 $${fmt(tf.supportResistance.resVal)}。${tf.supportResistance.isBreakout ? "已放量突破压力位，结构转强。" : tf.supportResistance.isBreakdown ? "已跌破支撑位，结构转弱，建议重新评估止损。" : "仍在区间内运行，未给出明确方向信号。"}`,
+            },
+            {
+              q: "3. MACD / RSI 共振",
+              pass: item3Pass,
+              detail: `MACD：${macdRsi ? macdRsi.macdRead : "—"}；RSI(14)：${macdRsi ? macdRsi.rsiRead : "—"}。${rsiOverbought ? "RSI处于超买区，即使MACD仍多头，也要留意短线获利了结压力。" : rsiOversold ? "RSI处于超卖区，若MACD同步转弱，跌势可能未止。" : "RSI处于中性区间，指标暂无极端信号。"}`,
+            },
+            {
+              q: "4. 筹码分布",
+              pass: item4Pass,
+              detail: chip
+                ? `近${chip.lookback}日筹码密集区约 $${fmt(chip.peakPrice)}；现价下方筹码占比约 ${fmt(chip.profitRatio, 0)}%。${chip.profitRatio >= 65 ? "多数历史成交已在盈利状态，套牢盘压力较小。" : chip.profitRatio <= 35 ? "仍有较多历史成交处于亏损/持平状态，反弹到密集区附近可能遇到解套抛压。" : "获利盘比例中等，暂无明显一边倒信号。"}（近似估算，非逐笔精确数据）`
+                : "数据不足",
+            },
+          ];
+          const passCount = items.filter((i) => i.pass === true).length;
+          const failCount = items.filter((i) => i.pass === false).length;
+          let overall;
+          if (failCount >= 2) overall = { text: "多项信号偏弱，建议重新评估仓位与止损", cls: "avoid" };
+          else if (passCount >= 3) overall = { text: "多项信号偏强，可继续持有并按计划跟踪", cls: "buy" };
+          else overall = { text: "信号中性/分化，维持观察，不宜加仓或恐慌", cls: "wait" };
+          return (
+            <>
+              {items.map((it, i) => (
+                <div key={i} className="checklistRow">
+                  <span className={"checkMark " + (it.pass === true ? "yes" : it.pass === false ? "no" : "pending")}>
+                    {it.pass === true ? "✓" : it.pass === false ? "✕" : "…"}
+                  </span>
+                  <div>
+                    <div className="checklistQ">{it.q}</div>
+                    <div className="checklistDetail">{it.detail}</div>
+                  </div>
+                </div>
+              ))}
+              <div className={"decisionBox " + overall.cls} style={{ marginTop: 10 }}>
+                <div className="verdict" style={{ fontSize: 15 }}>今日持仓健康度：{overall.text}</div>
+              </div>
+            </>
+          );
+        })()}
       </div>
     </div>
   );
@@ -587,7 +622,7 @@ export default function Home() {
   const [tab, setTab] = useState("swing");
   const [mainTab, setMainTab] = useState("basic");
   const [positions, setPositions] = useState({});
-  const [txnForm, setTxnForm] = useState({ type: "buy", price: "", shares: "", date: "" });
+  const [txnForm, setTxnForm] = useState({ type: "buy", price: "", shares: "", date: new Date().toISOString().slice(0, 10) });
   const [txnStatus, setTxnStatus] = useState("");
   const [chartMode, setChartMode] = useState("D");
 
@@ -614,7 +649,7 @@ export default function Home() {
       const d = await res.json();
       if (d.ok) {
         setPositions((p) => ({ ...p, [symbol]: d.transactions }));
-        setTxnForm({ type: "buy", price: "", shares: "", date: "" });
+        setTxnForm({ type: "buy", price: "", shares: "", date: new Date().toISOString().slice(0, 10) });
         setTxnStatus("已记录");
       } else {
         setTxnStatus(d.error || "未配置数据库，无法保存");
@@ -925,25 +960,10 @@ export default function Home() {
             />
           ) : (
           <>
-          <CollapsibleSection title={<><span className="num">01·02</span> 价格位置 & 成交量流动性</>}>
-            <div className="twoCol">
-              <div>
-                <div className="colHead">价格位置</div>
-                <div className="row"><div className="k">距52周高点</div><div className="v">{fmtPct(data.location.pctFromHigh52)}（${fmt(data.location.high52)}）</div></div>
-                <div className="row"><div className="k">距52周低点</div><div className="v">{fmtPct(data.location.pctFromLow52)}（${fmt(data.location.low52)}）</div></div>
-                <div className="row"><div className="k">52周区间位置</div><div className="v">{fmt(data.location.rangePosition52, 0)}%</div></div>
-                <div className="row"><div className="k">1/3/6月涨跌</div><div className="v">{fmtPct(data.location.ret1M)} / {fmtPct(data.location.ret3M)} / {fmtPct(data.location.ret6M)}</div></div>
-                <div className="row"><div className="k">1/2/3年涨跌</div><div className="v">{fmtPct(data.location.ret1Y)} / {fmtPct(data.location.ret2Y)} / {fmtPct(data.location.ret3Y)}</div></div>
-              </div>
-              <div>
-                <div className="colHead">成交量 & 流动性</div>
-                <div className="row"><div className="k">今日量/20日均量</div><div className="v">{data.volume.volRatio ? data.volume.volRatio.toFixed(2) + "x" : "—"}</div></div>
-                <div className="row"><div className="k">量能状态</div><div className="v">{data.volume.volState}</div></div>
-                <div className="row"><div className="k">近10日异常放量</div><div className="v">{data.volume.anomDays} 天</div></div>
-                <div className="row"><div className="k">日均成交额</div><div className="v">${fmtBig(data.liquidity.avgDollarVol)}</div></div>
-                <div className="row"><div className="k">流动性</div><div className="v">{data.liquidity.label}</div></div>
-              </div>
-            </div>
+          <CollapsibleSection title={<><span className="num">01</span> 基本面</>} defaultOpen={false}>
+            <div className="row"><div className="k">1. 量能状态</div><div className="v">{data.volume.volState}（近10日异常放量 {data.volume.anomDays} 天）</div></div>
+            <div className="row"><div className="k">2. 成交量</div><div className="v">今日/20日均量 {data.volume.volRatio ? data.volume.volRatio.toFixed(2) + "x" : "—"}</div></div>
+            <div className="row"><div className="k">3. 流动性</div><div className="v">${fmtBig(data.liquidity.avgDollarVol)}/日 · {data.liquidity.label}</div></div>
           </CollapsibleSection>
 
           <div className="tabs">
@@ -952,6 +972,7 @@ export default function Home() {
             ))}
           </div>
 
+          <CollapsibleSection title={<><span className="num">02</span> 技术面 · {TABS.find((t) => t.key === tab).label}</>} defaultOpen={false}>
           {dayUnavailable ? (
             <div className="section"><div className="note">{tf.note}</div></div>
           ) : (
@@ -965,7 +986,7 @@ export default function Home() {
                 </div>
               )}
 
-              <CollapsibleSection title={<><span className="num">03·04</span> 结构排列 & 支撑压力/Wyckoff</>}>
+              <CollapsibleSection title="结构 & 支撑压力/Wyckoff/MACD/RSI" defaultOpen={false}>
                 <div className="note">
                   {tab === "long" && "基于近2年（约500交易日），均线用 MA50/MA200。"}
                   {tab === "swing" && "基于近7个月（约150交易日），均线用 MA20/MA50。"}
@@ -998,6 +1019,7 @@ export default function Home() {
                     <div className="row"><div className="k">是否突破</div><div className="v">
                       {tf.supportResistance.isBreakout ? <span className="up">已放量突破</span> : tf.supportResistance.isBreakdown ? <span className="down">已跌破支撑</span> : "未突破"}
                     </div></div>
+                    <div className="note">突破条件：收盘价 &gt; ${fmt(tf.supportResistance.resVal)} 且当日成交量 ≥ 1.3倍20日均量。</div>
                     <div className="row"><div className="k">Wyckoff</div><div className="v">{tf.wyckoff.phase}</div></div>
                     <div className="note">{tf.wyckoff.note}</div>
                     {tf.macdRsi && (
@@ -1040,7 +1062,7 @@ export default function Home() {
               )}
 
               <div className="section">
-                <div className="secTitle"><span className="num">05</span> 操作手册 · {TABS.find((t) => t.key === tab).label}</div>
+                <div className="secTitle">买点信号 & 形态机会</div>
 
                 {tab === "swing" && tf.bottomReversalChecklist && (
                   <div className="signalsBox">
@@ -1179,6 +1201,7 @@ export default function Home() {
               </div>
             </>
           )}
+          </CollapsibleSection>
           </>
           )}
         </div>
