@@ -4,18 +4,43 @@ const { analyzeStock } = require("../../../lib/analyze");
 
 export const config = { maxDuration: 60 };
 
-const DEDUPE_MS = 1000 * 60 * 60 * 24 * 3; // don't re-alert the same signal on the same symbol within 3 days
+const BUY_DEDUPE_MS = 1000 * 60 * 60 * 24 * 3; // don't re-alert the same buy signal on the same symbol within 3 days
+const SELL_DEDUPE_MS = 1000 * 60 * 60 * 24; // sell/exit alerts on held positions repeat daily while the condition persists — you want to know every day, not just once
 const RESEND_FROM = "onboarding@resend.dev"; // Resend's shared test sender; works without a verified domain as long as "to" is your own Resend account email
 
-async function sendAlertEmail(email, records) {
-  if (!process.env.RESEND_API_KEY || !email || !records.length) return;
-  const rows = records
-    .map(
-      (r) =>
-        `<li><b>${r.symbol}</b> — ${r.type}｜买入价 $${fmt(r.buy)}｜止损 $${fmt(r.stop)}｜目标 $${fmt(r.target)}｜风险 ${fmt(r.risk)}%｜现价 $${fmt(r.price)}</li>`
-    )
-    .join("");
-  const html = `<h2>今日新触发的买点信号</h2><ul>${rows}</ul><p style="color:#888;font-size:12px">数据延迟，非投资建议，请自行复核。</p>`;
+function netShares(txns) {
+  let shares = 0;
+  for (const t of txns) {
+    if (t.type === "buy") shares += t.shares;
+    else shares -= t.shares;
+  }
+  return shares;
+}
+
+function fmt(n) {
+  return n === null || n === undefined || isNaN(n) ? "—" : Number(n).toFixed(2);
+}
+
+async function sendAlertEmail(email, buyRecords, sellRecords) {
+  if (!process.env.RESEND_API_KEY || !email || (!buyRecords.length && !sellRecords.length)) return;
+  let html = "";
+  if (sellRecords.length) {
+    const rows = sellRecords
+      .map((r) => `<li><b style="color:#c0392b">${r.symbol}</b> — ${r.type}｜现价 $${fmt(r.price)}｜止损/关键位 $${fmt(r.stop)}</li>`)
+      .join("");
+    html += `<h2 style="color:#c0392b">⚠️ 持仓卖出信号</h2><ul>${rows}</ul>`;
+  }
+  if (buyRecords.length) {
+    const rows = buyRecords
+      .map(
+        (r) =>
+          `<li><b>${r.symbol}</b> — ${r.type}｜买入价 $${fmt(r.buy)}｜止损 $${fmt(r.stop)}｜目标 $${fmt(r.target)}｜风险 ${fmt(r.risk)}%｜现价 $${fmt(r.price)}</li>`
+      )
+      .join("");
+    html += `<h2>今日新触发的买点信号</h2><ul>${rows}</ul>`;
+  }
+  html += `<p style="color:#888;font-size:12px">数据延迟，非投资建议，请自行复核。</p>`;
+  const allSymbols = [...sellRecords.map((r) => r.symbol), ...buyRecords.map((r) => r.symbol)];
   try {
     await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -26,16 +51,13 @@ async function sendAlertEmail(email, records) {
       body: JSON.stringify({
         from: RESEND_FROM,
         to: email,
-        subject: `股票买点提醒：${records.map((r) => r.symbol).join(", ")}`,
+        subject: `${sellRecords.length ? "⚠️ 持仓预警 " : ""}股票提醒：${allSymbols.join(", ")}`,
         html,
       }),
     });
   } catch (e) {
     console.error("resend send failed", e);
   }
-}
-function fmt(n) {
-  return n === null || n === undefined || isNaN(n) ? "—" : Number(n).toFixed(2);
 }
 
 export default async function handler(req, res) {
@@ -55,14 +77,22 @@ export default async function handler(req, res) {
   if (!client) return res.status(200).json({ ok: false, reason: "redis-not-configured" });
 
   const scanlistRaw = await client.get("scanlist");
-  const symbols = scanlistRaw ? JSON.parse(scanlistRaw) : [];
+  const watchSymbols = scanlistRaw ? JSON.parse(scanlistRaw) : [];
+  const posListRaw = await client.get("positions:symbols");
+  const posSymbols = posListRaw ? JSON.parse(posListRaw) : [];
   const emailEnabled = (await client.get("alert:enabled")) === "1";
   const email = await client.get("alert:email");
 
-  const fired = [];
+  // union of watchlist symbols and symbols with an open position — held
+  // positions get checked for sell signals even if you removed them from
+  // the watchlist, since protecting existing risk matters more than tidiness.
+  const allSymbols = [...new Set([...watchSymbols, ...posSymbols])];
+
+  const buyFired = [];
+  const sellFired = [];
   const errors = [];
 
-  for (const symbol of symbols) {
+  for (const symbol of allSymbols) {
     try {
       const dailyResult = await fetchYahoo(symbol, "3y", "1d");
       const dailySeries = toSeries(dailyResult);
@@ -79,42 +109,71 @@ export default async function handler(req, res) {
         dataDelayNote: "",
       });
 
-      const candidates = [];
-      const cs = analysis.timeframes.swing.classicSignals;
-      if (cs && cs.todaySignal) {
-        candidates.push({
-          type: cs.todaySignal.label,
-          buy: cs.todaySignal.buy,
-          stop: cs.todaySignal.stop,
-          target: cs.todaySignal.target2R,
-          risk: cs.todaySignal.risk,
-        });
-      }
-      (analysis.chartPatterns?.buyPatterns || []).forEach((p) => {
-        if (p.confirmed) {
-          candidates.push({ type: p.type, buy: p.buy, stop: p.stop, target: p.target, risk: p.risk });
+      // --- sell-signal check, only for symbols you actually hold shares of ---
+      if (posSymbols.includes(symbol)) {
+        const posRaw = await client.get(`positions:${symbol}`);
+        const txns = posRaw ? JSON.parse(posRaw) : [];
+        const shares = netShares(txns);
+        const lm = analysis.timeframes.swing.livermore;
+        if (shares > 0 && lm && lm.step === 5) {
+          const seenKey = `alert:seen:${symbol}:sell-signal`;
+          const lastAtRaw = await client.get(seenKey);
+          const now = Date.now();
+          if (!lastAtRaw || now - Number(lastAtRaw) >= SELL_DEDUPE_MS) {
+            await client.set(seenKey, String(now));
+            const record = { symbol, type: lm.stepLabel, stop: lm.stop, price: analysis.price, kind: "sell", at: new Date().toISOString() };
+            await client.lPush("alert:history", JSON.stringify(record));
+            await client.lTrim("alert:history", 0, 49);
+            sellFired.push(record);
+          }
         }
-      });
+      }
 
-      for (const cand of candidates) {
-        const seenKey = `alert:seen:${symbol}:${cand.type}`;
-        const lastAtRaw = await client.get(seenKey);
-        const now = Date.now();
-        if (lastAtRaw && now - Number(lastAtRaw) < DEDUPE_MS) continue;
-        await client.set(seenKey, String(now));
-        const record = { symbol, ...cand, price: analysis.price, at: new Date().toISOString() };
-        await client.lPush("alert:history", JSON.stringify(record));
-        await client.lTrim("alert:history", 0, 49);
-        fired.push(record);
+      // --- buy-signal check, only for symbols on the watchlist ---
+      if (watchSymbols.includes(symbol)) {
+        const candidates = [];
+        const cs = analysis.timeframes.swing.classicSignals;
+        if (cs && cs.todaySignal) {
+          candidates.push({
+            type: cs.todaySignal.label,
+            buy: cs.todaySignal.buy,
+            stop: cs.todaySignal.stop,
+            target: cs.todaySignal.target2R,
+            risk: cs.todaySignal.risk,
+          });
+        }
+        (analysis.chartPatterns?.buyPatterns || []).forEach((p) => {
+          if (p.confirmed) {
+            candidates.push({ type: p.type, buy: p.buy, stop: p.stop, target: p.target, risk: p.risk });
+          }
+        });
+
+        for (const cand of candidates) {
+          const seenKey = `alert:seen:${symbol}:${cand.type}`;
+          const lastAtRaw = await client.get(seenKey);
+          const now = Date.now();
+          if (lastAtRaw && now - Number(lastAtRaw) < BUY_DEDUPE_MS) continue;
+          await client.set(seenKey, String(now));
+          const record = { symbol, ...cand, price: analysis.price, kind: "buy", at: new Date().toISOString() };
+          await client.lPush("alert:history", JSON.stringify(record));
+          await client.lTrim("alert:history", 0, 49);
+          buyFired.push(record);
+        }
       }
     } catch (e) {
       errors.push({ symbol, error: e.message });
     }
   }
 
-  if (fired.length && emailEnabled && email) {
-    await sendAlertEmail(email, fired);
+  if ((buyFired.length || sellFired.length) && emailEnabled && email) {
+    await sendAlertEmail(email, buyFired, sellFired);
   }
 
-  return res.status(200).json({ scanned: symbols.length, fired: fired.length, results: fired, errors });
+  return res.status(200).json({
+    scanned: allSymbols.length,
+    buyFired: buyFired.length,
+    sellFired: sellFired.length,
+    results: [...sellFired, ...buyFired],
+    errors,
+  });
 }
