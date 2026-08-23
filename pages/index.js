@@ -184,7 +184,7 @@ function resampleOHLC(chart, offset, mode) {
   return { dates: rDates, open: rOpen, high: rHigh, low: rLow, close: rClose, ma50: rMa50, ma150: rMa150, ma200: rMa200, volume: rVol, indexMap };
 }
 
-const Chart = forwardRef(function Chart({ chart, sup, res, pattern, markers, forceInterval }, ref) {
+const Chart = forwardRef(function Chart({ chart, sup, res, pattern, markers, forceInterval, costLine }, ref) {
 
   const canvasRef = useRef(null);
 
@@ -265,7 +265,7 @@ const Chart = forwardRef(function Chart({ chart, sup, res, pattern, markers, for
     const axisTop = volTop + volH + 8;
 
     const patternVals = pattern ? [pattern.buy, pattern.stop, pattern.target].filter((x) => x != null) : [];
-    const all = [...hi, ...lo, sup, res, ...patternVals].filter((x) => x !== null && x !== undefined && !isNaN(x));
+    const all = [...hi, ...lo, sup, res, costLine, ...patternVals].filter((x) => x !== null && x !== undefined && !isNaN(x));
     const maxP = Math.max(...all);
     const minP = Math.min(...all);
     const pad = (maxP - minP) * 0.06 || 1;
@@ -312,6 +312,7 @@ const Chart = forwardRef(function Chart({ chart, sup, res, pattern, markers, for
       if (sup) hLine(sup, "#2FD675");
       if (res) hLine(res, "#FF5C5C");
     }
+    if (costLine) hLine(costLine, "#B183FF", "成本 " + fmt(costLine));
 
     line(ma200, "#B183FF", 1.3);
     line(ma150, "#E8A93B", 1.3);
@@ -395,7 +396,7 @@ const Chart = forwardRef(function Chart({ chart, sup, res, pattern, markers, for
       ctx.fillText(label, x(i), axisTop + 10);
     }
     ctx.textAlign = "left";
-  }, [chart, sup, res, pattern, markers, interval_, N]);
+  }, [chart, sup, res, pattern, markers, costLine, interval_, N]);
 
   return (
     <div className="chartWrap">
@@ -451,6 +452,21 @@ function CollapsibleSection({ title, defaultOpen = true, children }) {
 
 
 
+function computeLots(txns) {
+  const buys = txns.filter((t) => t.type === "buy").map((t) => ({ ...t, remaining: t.shares }));
+  const sells = txns.filter((t) => t.type === "sell").sort((a, b) => new Date(a.date) - new Date(b.date));
+  for (const s of sells) {
+    let toSell = s.shares;
+    for (const b of buys) {
+      if (toSell <= 0) break;
+      const consume = Math.min(b.remaining, toSell);
+      b.remaining -= consume;
+      toSell -= consume;
+    }
+  }
+  return buys.filter((b) => b.remaining > 0.0001);
+}
+
 function AnalysisTab({ data, tf, summary, txnForm, setTxnForm, onAdd, onDelete, txnStatus, chartMode, setChartMode }) {
   const price = data.price;
   const { txns, shares, avgCost, realizedPnl } = summary;
@@ -458,6 +474,8 @@ function AnalysisTab({ data, tf, summary, txnForm, setTxnForm, onAdd, onDelete, 
   const unrealizedPct = avgCost !== null ? ((price - avgCost) / avgCost) * 100 : null;
   const chip = tf.chipDistribution;
   const macdRsi = tf.macdRsi;
+  const lm = tf.livermore;
+  const lots = computeLots(txns);
 
   const markers = txns.map((t) => {
     const idx = data.chart.dates.findIndex((d) => d.slice(0, 10) >= t.date.slice(0, 10));
@@ -504,7 +522,47 @@ function AnalysisTab({ data, tf, summary, txnForm, setTxnForm, onAdd, onDelete, 
             ))}
           </div>
         )}
+
+        {lots.length > 1 && (
+          <div style={{ marginTop: 10, borderTop: "1px solid var(--border)", paddingTop: 10 }}>
+            <div className="colHead">分批持仓明细（每笔单独盈亏）</div>
+            {lots.map((l) => {
+              const pnl = (price - l.price) * l.remaining;
+              const pct = ((price - l.price) / l.price) * 100;
+              return (
+                <div key={l.id} className="row">
+                  <div className="k">{l.date.slice(0, 10)} 买入 ${fmt(l.price)} × {l.remaining}{l.remaining !== l.shares ? `（原${l.shares}，已减仓）` : ""}</div>
+                  <div className="v"><span className={pnl >= 0 ? "up" : "down"}>${fmt(pnl)}（{fmtPct(pct)}）</span></div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
+
+      {lm && (
+        <div className="section" style={{ borderColor: "var(--gold)" }}>
+          <div className="secTitle">利弗莫尔信号（结合你的持仓）</div>
+          <div className={"decisionBox " + lm.verdictClass}>
+            <div className="verdict">{lm.stepLabel}</div>
+            <div className="reason">{lm.note}</div>
+            <div className="metrics">
+              <div className="metric"><div className="k">当前移动止损/参考位</div><div className="v">{lm.stop ? "$" + fmt(lm.stop) : "—"}</div></div>
+              <div className="metric"><div className="k">关键点位</div><div className="v">${fmt(lm.keyResistance)}</div></div>
+            </div>
+          </div>
+          {avgCost !== null && lm.stop !== null && (
+            <div className="note">
+              你的成本价 ${fmt(avgCost)} {avgCost >= lm.stop ? "在当前止损位上方" : "已在当前止损位下方"}——
+              {price < lm.stop
+                ? "现价已跌破止损位，按纪律应考虑清仓离场，不论盈亏。"
+                : avgCost >= lm.stop
+                ? `距止损位还有 ${fmtPct(((price - lm.stop) / price) * 100)} 空间，风险可控。`
+                : `虽然现价仍在止损位上方，但你的成本已经比止损位更低，说明这笔仓位浮亏空间比新入场者大，需自行评估是否符合你的风险承受度。`}
+            </div>
+          )}
+        </div>
+      )}
 
       {avgCost !== null && (
         <div className="section">
@@ -529,7 +587,7 @@ function AnalysisTab({ data, tf, summary, txnForm, setTxnForm, onAdd, onDelete, 
             <button key={o.k} className={chartMode === o.k ? "active" : ""} onClick={() => setChartMode(o.k)}>{o.l}</button>
           ))}
         </div>
-        <Chart chart={data.chart} sup={tf.supportResistance.supVal} res={tf.supportResistance.resVal} markers={markers} forceInterval={chartMode} />
+        <Chart chart={data.chart} sup={tf.supportResistance.supVal} res={tf.supportResistance.resVal} markers={markers} forceInterval={chartMode} costLine={avgCost} />
       </div>
 
       <div className="section">
@@ -878,19 +936,26 @@ export default function Home() {
                   </div>
                   <div className="alertList">
                     {alerts.length === 0 && <div className="wlEmpty">暂无触发记录</div>}
-                    {alerts.map((a, i) => (
-                      <div
-                        key={i}
-                        className="signalCard buy clickable"
-                        onClick={() => { setSymbolInput(a.symbol); runAnalysis(a.symbol); setDrawerOpen(false); }}
-                      >
-                        <div className="signalName">{a.symbol} · {a.type}</div>
-                        <div className="signalRow"><span>触发时价格</span><span>${fmt(a.price)}</span></div>
-                        <div className="signalRow"><span>买入 / 止损 / 目标</span><span>${fmt(a.buy)} / ${fmt(a.stop)} / ${fmt(a.target)}</span></div>
-                        <div className="signalRow"><span>时间</span><span>{new Date(a.at).toLocaleString("zh-CN")}</span></div>
-                        <div className="note">点击查看这支股票的完整分析</div>
-                      </div>
-                    ))}
+                    {alerts.map((a, i) => {
+                      const isSell = a.kind === "sell";
+                      return (
+                        <div
+                          key={i}
+                          className={"signalCard clickable " + (isSell ? "down" : "buy")}
+                          onClick={() => { setSymbolInput(a.symbol); runAnalysis(a.symbol); setDrawerOpen(false); }}
+                        >
+                          <div className="signalName">{isSell ? "⚠️ 持仓卖出信号 · " : ""}{a.symbol} · {a.type}</div>
+                          <div className="signalRow"><span>触发时价格</span><span>${fmt(a.price)}</span></div>
+                          {isSell ? (
+                            <div className="signalRow"><span>止损/关键位</span><span>${fmt(a.stop)}</span></div>
+                          ) : (
+                            <div className="signalRow"><span>买入 / 止损 / 目标</span><span>${fmt(a.buy)} / ${fmt(a.stop)} / ${fmt(a.target)}</span></div>
+                          )}
+                          <div className="signalRow"><span>时间</span><span>{new Date(a.at).toLocaleString("zh-CN")}</span></div>
+                          <div className="note">点击查看这支股票的完整分析</div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
