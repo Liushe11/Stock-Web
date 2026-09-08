@@ -1,8 +1,143 @@
 const { getClient } = require("../../../lib/store");
 const { fetchYahoo, toSeries } = require("../../../lib/fetchYahoo");
-const { analyzeStock } = require("../../../lib/analyze");
+const { analyzeStock, sma, computeQuantStrategies } = require("../../../lib/analyze");
 
 export const config = { maxDuration: 60 };
+
+const QUANT_DEFAULT_CAPITAL = 10000;
+
+// ---------- simulated quant trading engine: scans quant:list using the full
+// 6-strategy taxonomy (VCP / cup-with-handle / pullback-continuation for
+// uptrends; double-bottom / bottom-reversal-checklist / spring for downtrend
+// reversals), sizes each entry by RISK not by a flat %, and manages existing
+// open campaigns daily per the exit plan: first target -> sell half, +20%
+// gain from entry -> sell half of what's left, close below MA20 (after first
+// target taken) or below the planned stop -> exit all. ----------
+const RISK_PCT_PER_TRADE = 0.01; // risk 1% of capital per trade — "先定止损，止损决定仓位"
+const MAX_POSITION_PCT = 0.25; // never let one position exceed 25% of capital, even if the stop is very tight
+
+async function runQuantEngine(client) {
+  const listRaw = await client.get("quant:list");
+  const quantList = listRaw ? JSON.parse(listRaw) : [];
+  const campaignsRaw = await client.get("quant:campaigns");
+  let campaigns = campaignsRaw ? JSON.parse(campaignsRaw) : [];
+  const cashRaw = await client.get("quant:cash");
+  let cash = cashRaw !== null && cashRaw !== undefined ? Number(cashRaw) : QUANT_DEFAULT_CAPITAL;
+  const capitalRaw = await client.get("quant:capitalBase");
+  const capitalBase = capitalRaw !== null && capitalRaw !== undefined ? Number(capitalRaw) : QUANT_DEFAULT_CAPITAL;
+
+  const openSymbols = campaigns.filter((c) => c.status === "open").map((c) => c.symbol);
+  const symbolsToCheck = [...new Set([...quantList, ...openSymbols])];
+  const results = [];
+
+  for (const symbol of symbolsToCheck) {
+    try {
+      const dailyResult = await fetchYahoo(symbol, "2y", "1d");
+      const dailySeries = toSeries(dailyResult);
+      const c = dailySeries.close, h = dailySeries.high, l = dailySeries.low, v = dailySeries.volume, o = dailySeries.open, dates = dailySeries.dates;
+      if (!c || c.length < 90) continue;
+      const idx = c.length - 1;
+      const price = c[idx];
+      const ma20 = sma(c, 20);
+
+      const openCampaign = campaigns.find((camp) => camp.symbol === symbol && camp.status === "open");
+      if (openCampaign) {
+        const buys = openCampaign.executions.filter((e) => e.type === "entry" || e.type === "add");
+        const sells = openCampaign.executions.filter((e) => e.type === "exit");
+        const totalBuyShares = buys.reduce((a, e) => a + e.shares, 0);
+        const totalSellShares = sells.reduce((a, e) => a + e.shares, 0);
+        const sharesHeld = totalBuyShares - totalSellShares;
+        if (sharesHeld <= 0) continue;
+        const avgEntry = buys.reduce((a, e) => a + e.price * e.shares, 0) / totalBuyShares;
+        const milestones = openCampaign.milestones || {};
+        let action = null, reason = "";
+
+        if (openCampaign.plannedStop && price < openCampaign.plannedStop) {
+          action = "exit_all";
+          reason = `跌破止损位 $${openCampaign.plannedStop.toFixed(2)}`;
+        } else if (milestones.target1 && ma20[idx] && price < ma20[idx]) {
+          action = "exit_all";
+          reason = `已止盈过一次后，价格跌破MA20($${ma20[idx].toFixed(2)})，清仓剩余`;
+        } else if (!milestones.target1 && openCampaign.plannedTarget && price >= openCampaign.plannedTarget) {
+          action = "exit_half";
+          reason = `到达目标价 $${openCampaign.plannedTarget.toFixed(2)}，减仓一半止盈`;
+          milestones.target1 = true;
+        } else if (!milestones.gain20 && price >= avgEntry * 1.2) {
+          action = "exit_half";
+          reason = `浮盈达到+20%，再减仓一半`;
+          milestones.gain20 = true;
+        }
+
+        if (action) {
+          const sellQty = action === "exit_all" ? sharesHeld : Math.max(1, Math.floor(sharesHeld / 2));
+          const exec = {
+            id: Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+            type: "exit",
+            price,
+            shares: sellQty,
+            date: new Date().toISOString(),
+            reason,
+          };
+          openCampaign.executions.push(exec);
+          openCampaign.milestones = milestones;
+          cash += price * sellQty;
+          const newTotalSell = totalSellShares + sellQty;
+          if (newTotalSell >= totalBuyShares - 0.0001) {
+            openCampaign.status = "closed";
+            openCampaign.closedAt = exec.date;
+          }
+          results.push({ symbol, action, reason, price, shares: sellQty });
+        }
+      } else if (quantList.includes(symbol)) {
+        const setups = computeQuantStrategies(dates, o, c, h, l, v, idx);
+        const setup = setups[0]; // if more than one fires the same day, take the first (sorted by detection order: uptrend strategies first)
+        if (setup) {
+          const perShareRisk = setup.buy - setup.stop;
+          if (perShareRisk > 0) {
+            const riskBudget = capitalBase * RISK_PCT_PER_TRADE;
+            let shares = Math.floor(riskBudget / perShareRisk);
+            const maxSharesByCap = Math.floor((capitalBase * MAX_POSITION_PCT) / price);
+            shares = Math.min(shares, maxSharesByCap);
+            if (shares > 0 && cash >= price * shares) {
+              const newCampaign = {
+                id: Date.now() + "-" + Math.random().toString(36).slice(2, 5),
+                symbol,
+                strategy: setup.strategy,
+                bucket: setup.bucket,
+                status: "open",
+                openedAt: new Date().toISOString(),
+                closedAt: null,
+                plannedStop: setup.stop,
+                plannedTarget: setup.target,
+                milestones: {},
+                executions: [
+                  {
+                    id: Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+                    type: "entry",
+                    price,
+                    shares,
+                    date: new Date().toISOString(),
+                    reason: setup.reason,
+                  },
+                ],
+              };
+              campaigns.push(newCampaign);
+              cash -= price * shares;
+              results.push({ symbol, action: "entry", price, shares, strategy: setup.strategy });
+            }
+          }
+        }
+      }
+    } catch (e) {
+      // skip this symbol, keep scanning the rest
+    }
+  }
+
+  await client.set("quant:campaigns", JSON.stringify(campaigns));
+  await client.set("quant:cash", String(cash));
+  return results;
+}
+
 
 const BUY_DEDUPE_MS = 1000 * 60 * 60 * 24 * 3; // don't re-alert the same buy signal on the same symbol within 3 days
 const SELL_DEDUPE_MS = 1000 * 60 * 60 * 24; // sell/exit alerts on held positions repeat daily while the condition persists — you want to know every day, not just once
@@ -169,11 +304,19 @@ export default async function handler(req, res) {
     await sendAlertEmail(email, buyFired, sellFired);
   }
 
+  let quantResults = [];
+  try {
+    quantResults = await runQuantEngine(client);
+  } catch (e) {
+    console.error("quant engine failed", e);
+  }
+
   return res.status(200).json({
     scanned: allSymbols.length,
     buyFired: buyFired.length,
     sellFired: sellFired.length,
     results: [...sellFired, ...buyFired],
     errors,
+    quant: quantResults,
   });
 }
