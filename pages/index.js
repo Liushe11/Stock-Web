@@ -1153,7 +1153,22 @@ export default function Home() {
         <div>
           <div className="priceHead">
             <div>
-              <div className="sym">{data.symbol}</div>
+              <div className="symRow">
+                <span className="sym">{data.symbol}</span>
+                <button
+                  className={"iconToggleBtn" + (folders.some((f) => f.symbols.includes(data.symbol)) ? " on" : "")}
+                  title="自选"
+                  onClick={() => {
+                    const has = folders.some((f) => f.symbols.includes(data.symbol));
+                    const next = has
+                      ? folders.map((f) => ({ ...f, symbols: f.symbols.filter((s) => s !== data.symbol) }))
+                      : folders.map((f, i) => (i === 0 ? { ...f, symbols: [...new Set([...f.symbols, data.symbol])] } : f));
+                    updateFolders(next);
+                  }}
+                >⭐</button>
+                <button className={"iconToggleBtn" + (positionSummary(data.symbol).shares > 0 ? " on" : "")} title="持有" onClick={() => setMainTab("analysis")}>📊</button>
+                <button className={"iconToggleBtn" + (quant && quant.list.includes(data.symbol) ? " on" : "")} title="量化" onClick={() => toggleQuantList(data.symbol)}>🤖</button>
+              </div>
               <div className="name">{data.name}</div>
             </div>
             <div className="px">
@@ -1166,21 +1181,6 @@ export default function Home() {
             </div>
           </div>
           <div className="delayNote">{data.exchange} · {new Date(data.marketTime).toLocaleString("zh-CN")} · {data.dataDelayNote}</div>
-
-          <div className="quickListRow">
-            <button
-              className={"quickListBtn" + (folders.some((f) => f.symbols.includes(data.symbol)) ? " on" : "")}
-              onClick={() => {
-                const has = folders.some((f) => f.symbols.includes(data.symbol));
-                const next = has
-                  ? folders.map((f) => ({ ...f, symbols: f.symbols.filter((s) => s !== data.symbol) }))
-                  : folders.map((f, i) => (i === 0 ? { ...f, symbols: [...new Set([...f.symbols, data.symbol])] } : f));
-                updateFolders(next);
-              }}
-            >⭐ 自选</button>
-            <button className={"quickListBtn" + (positionSummary(data.symbol).shares > 0 ? " on" : "")} onClick={() => setMainTab("analysis")}>📊 持有</button>
-            <button className={"quickListBtn" + (quant && quant.list.includes(data.symbol) ? " on" : "")} onClick={() => toggleQuantList(data.symbol)}>🤖 量化</button>
-          </div>
 
           <button className="askClaudeBtn" onClick={askClaude}>💬 复制分析摘要 + 问 Claude</button>
           {askClaudeStatus && <div className="note" style={{ marginBottom: 10 }}>{askClaudeStatus}</div>}
