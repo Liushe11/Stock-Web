@@ -655,6 +655,116 @@ function AnalysisTab({ data, tf, summary, txnForm, setTxnForm, onAdd, onDelete, 
   );
 }
 
+function QuantTab({ quant, quantPrices, onRefresh, onAdjustCapital, quantStatus, currentSymbol, onToggleList }) {
+  const [filter, setFilter] = useState("open");
+  const [showAll, setShowAll] = useState(false);
+
+  if (!quant) return <div className="section"><div className="note">加载中或未配置数据库...</div></div>;
+
+  const campaigns = quant.campaigns || [];
+  const closedCampaigns = campaigns.filter((c) => c.status === "closed");
+  const openCampaigns = campaigns.filter((c) => c.status === "open");
+
+  let positionsValue = 0;
+  openCampaigns.forEach((c) => {
+    const buys = c.executions.filter((e) => e.type === "entry" || e.type === "add").reduce((a, e) => a + e.shares, 0);
+    const sells = c.executions.filter((e) => e.type === "exit").reduce((a, e) => a + e.shares, 0);
+    const held = buys - sells;
+    const price = quantPrices[c.symbol];
+    if (price && held > 0) positionsValue += price * held;
+  });
+
+  const totalEquity = quant.cash + positionsValue;
+  const closedPnls = closedCampaigns.map((c) => {
+    const buyCost = c.executions.filter((e) => e.type === "entry" || e.type === "add").reduce((a, e) => a + e.price * e.shares, 0);
+    const sellRevenue = c.executions.filter((e) => e.type === "exit").reduce((a, e) => a + e.price * e.shares, 0);
+    return sellRevenue - buyCost;
+  });
+  const wins = closedPnls.filter((p) => p > 0).length;
+  const winRate = closedPnls.length ? (wins / closedPnls.length) * 100 : null;
+  const totalRealized = closedPnls.reduce((a, b) => a + b, 0);
+  const totalReturn = ((totalEquity - quant.capitalBase) / quant.capitalBase) * 100;
+
+  const shownCampaigns = filter === "open" ? openCampaigns : filter === "closed" ? closedCampaigns : campaigns;
+
+  return (
+    <div>
+      <div className="section">
+        <div className="secTitle">模拟账户总览</div>
+        <div className="twoCol">
+          <div>
+            <div className="row"><div className="k">总资产</div><div className="v">${fmt(totalEquity)}</div></div>
+            <div className="row"><div className="k">现金</div><div className="v">${fmt(quant.cash)}</div></div>
+            <div className="row"><div className="k">持仓市值</div><div className="v">${fmt(positionsValue)}</div></div>
+          </div>
+          <div>
+            <div className="row"><div className="k">胜率</div><div className="v">{winRate !== null ? fmt(winRate, 0) + "%" : "—"}（{wins}/{closedPnls.length}）</div></div>
+            <div className="row"><div className="k">已实现盈亏</div><div className="v"><span className={totalRealized >= 0 ? "up" : "down"}>${fmt(totalRealized)}</span></div></div>
+            <div className="row"><div className="k">总收益率</div><div className="v"><span className={totalReturn >= 0 ? "up" : "down"}>{fmtPct(totalReturn)}</span></div></div>
+          </div>
+        </div>
+        <button className="wlSmallBtn" style={{ marginTop: 10 }} onClick={onAdjustCapital}>调整模拟资金</button>
+        <button className="wlSmallBtn" style={{ marginTop: 10, marginLeft: 8 }} onClick={onRefresh}>刷新</button>
+        {quantStatus && <div className="note">{quantStatus}</div>}
+        <div className="note">初始模拟资金 $10,000（可调整），策略引擎每次扫描自动按5%资金开仓，用真实延迟行情跑，不是真钱。</div>
+      </div>
+
+      <div className="section">
+        <div className="secTitle">量化候选池</div>
+        <div className="note">把想让策略引擎自动扫描的股票加进来（用价格页面上方的"🤖 量化"按钮切换），引擎会按"VCP波动收敛突破"策略自动开仓/止盈/止损。</div>
+        <div className="wlSymbols" style={{ marginTop: 8 }}>
+          {(quant.list || []).length === 0 && <span className="wlEmpty">候选池是空的</span>}
+          {(quant.list || []).map((s) => (
+            <span key={s} className="wlChip">
+              <span>{s}</span>
+              <i onClick={() => onToggleList(s)}>×</i>
+            </span>
+          ))}
+        </div>
+      </div>
+
+      <div className="section">
+        <div className="secTitle">交易记录</div>
+        <div className="tabs">
+          <button className={filter === "open" ? "tab active" : "tab"} onClick={() => setFilter("open")}>持仓中 ({openCampaigns.length})</button>
+          <button className={filter === "closed" ? "tab active" : "tab"} onClick={() => setFilter("closed")}>已平仓 ({closedCampaigns.length})</button>
+          <button className={filter === "all" ? "tab active" : "tab"} onClick={() => setFilter("all")}>全部 ({campaigns.length})</button>
+        </div>
+        {shownCampaigns.length === 0 && <div className="wlEmpty">暂无记录</div>}
+        {shownCampaigns
+          .slice()
+          .sort((a, b) => new Date(b.openedAt) - new Date(a.openedAt))
+          .map((c) => {
+            const buyCost = c.executions.filter((e) => e.type === "entry" || e.type === "add").reduce((a, e) => a + e.price * e.shares, 0);
+            const sellRevenue = c.executions.filter((e) => e.type === "exit").reduce((a, e) => a + e.price * e.shares, 0);
+            const buys = c.executions.filter((e) => e.type === "entry" || e.type === "add").reduce((a, e) => a + e.shares, 0);
+            const sells = c.executions.filter((e) => e.type === "exit").reduce((a, e) => a + e.shares, 0);
+            const held = buys - sells;
+            const price = quantPrices[c.symbol];
+            const unrealized = c.status === "open" && price ? (price - buyCost / buys) * held : 0;
+            const pnl = c.status === "closed" ? sellRevenue - buyCost : unrealized;
+            return (
+              <details key={c.id} className="campaignCard">
+                <summary>
+                  <span className={"campaignStatus " + (c.status === "open" ? "open" : "closed")}>{c.status === "open" ? "持仓中" : "已平仓"}</span>
+                  <b>{c.symbol}</b> · {c.strategy} · <span className={pnl >= 0 ? "up" : "down"}>${fmt(pnl)}</span>
+                </summary>
+                <div className="note">开仓：{c.openedAt.slice(0, 10)}{c.closedAt ? ` · 平仓：${c.closedAt.slice(0, 10)}` : ""}</div>
+                <div className="note">计划止损 ${fmt(c.plannedStop)} / 计划目标 ${fmt(c.plannedTarget)}</div>
+                {c.executions.map((e) => (
+                  <div key={e.id} className="row">
+                    <div className="k">{e.date.slice(0, 10)} · {e.type === "entry" ? "建仓" : e.type === "add" ? "加仓" : "减仓/平仓"}</div>
+                    <div className="v">${fmt(e.price)} × {e.shares}</div>
+                  </div>
+                ))}
+              </details>
+            );
+          })}
+      </div>
+    </div>
+  );
+}
+
 export default function Home() {
   const [symbolInput, setSymbolInput] = useState("");
   const [recent, setRecent] = useState([]);
@@ -679,6 +789,61 @@ export default function Home() {
 
   const [tab, setTab] = useState("swing");
   const [mainTab, setMainTab] = useState("basic");
+  const [quant, setQuant] = useState(null);
+  const [quantPrices, setQuantPrices] = useState({});
+  const [quantStatus, setQuantStatus] = useState("");
+
+  async function loadQuant() {
+    try {
+      const res = await fetch("/api/quant");
+      const d = await res.json();
+      if (d.ok) {
+        setQuant(d);
+        const symbols = [...new Set(d.campaigns.filter((c) => c.status === "open").map((c) => c.symbol))];
+        symbols.forEach(async (s) => {
+          try {
+            const r = await fetch(`/api/analyze?symbol=${encodeURIComponent(s)}`);
+            const j = await r.json();
+            if (j.price) setQuantPrices((p) => ({ ...p, [s]: j.price }));
+          } catch (e) {}
+        });
+      }
+    } catch (e) {}
+  }
+
+  async function adjustQuantCapital() {
+    const amountStr = window.prompt("输入调整金额（正数=入金，负数=出金）：");
+    if (!amountStr) return;
+    const amount = Number(amountStr);
+    if (!amount) return;
+    try {
+      const res = await fetch("/api/quant", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "adjustCapital", amount }),
+      });
+      const d = await res.json();
+      if (d.ok) { setQuantStatus("已更新"); loadQuant(); } else setQuantStatus(d.error || "未配置数据库");
+    } catch (e) { setQuantStatus("失败：" + e.message); }
+    setTimeout(() => setQuantStatus(""), 3000);
+  }
+
+  async function toggleQuantList(symbol) {
+    if (!quant) return;
+    const list = quant.list.includes(symbol) ? quant.list.filter((s) => s !== symbol) : [...quant.list, symbol];
+    try {
+      const res = await fetch("/api/quant", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "setList", list }),
+      });
+      const d = await res.json();
+      if (d.ok) setQuant((q) => ({ ...q, list: d.list }));
+    } catch (e) {}
+  }
+
+  useEffect(() => { loadQuant(); }, []);
+
   const [positions, setPositions] = useState({});
   const [txnForm, setTxnForm] = useState({ type: "buy", price: "", shares: "", date: new Date().toISOString().slice(0, 10) });
   const [txnStatus, setTxnStatus] = useState("");
@@ -1002,15 +1167,33 @@ export default function Home() {
           </div>
           <div className="delayNote">{data.exchange} · {new Date(data.marketTime).toLocaleString("zh-CN")} · {data.dataDelayNote}</div>
 
+          <div className="quickListRow">
+            <button
+              className={"quickListBtn" + (folders.some((f) => f.symbols.includes(data.symbol)) ? " on" : "")}
+              onClick={() => {
+                const has = folders.some((f) => f.symbols.includes(data.symbol));
+                const next = has
+                  ? folders.map((f) => ({ ...f, symbols: f.symbols.filter((s) => s !== data.symbol) }))
+                  : folders.map((f, i) => (i === 0 ? { ...f, symbols: [...new Set([...f.symbols, data.symbol])] } : f));
+                updateFolders(next);
+              }}
+            >⭐ 自选</button>
+            <button className={"quickListBtn" + (positionSummary(data.symbol).shares > 0 ? " on" : "")} onClick={() => setMainTab("analysis")}>📊 持有</button>
+            <button className={"quickListBtn" + (quant && quant.list.includes(data.symbol) ? " on" : "")} onClick={() => toggleQuantList(data.symbol)}>🤖 量化</button>
+          </div>
+
           <button className="askClaudeBtn" onClick={askClaude}>💬 复制分析摘要 + 问 Claude</button>
           {askClaudeStatus && <div className="note" style={{ marginBottom: 10 }}>{askClaudeStatus}</div>}
 
           <div className="mainTabs">
             <button className={mainTab === "basic" ? "active" : ""} onClick={() => setMainTab("basic")}>基础</button>
             <button className={mainTab === "analysis" ? "active" : ""} onClick={() => setMainTab("analysis")}>分析（持仓）</button>
+            <button className={mainTab === "quant" ? "active" : ""} onClick={() => setMainTab("quant")}>模拟量化</button>
           </div>
 
-          {mainTab === "analysis" ? (
+          {mainTab === "quant" ? (
+            <QuantTab quant={quant} quantPrices={quantPrices} onRefresh={loadQuant} onAdjustCapital={adjustQuantCapital} quantStatus={quantStatus} currentSymbol={data.symbol} onToggleList={toggleQuantList} />
+          ) : mainTab === "analysis" ? (
             <AnalysisTab
               data={data}
               tf={data.timeframes.swing}
