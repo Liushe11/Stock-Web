@@ -66,8 +66,8 @@ header .clock { font-family: var(--mono); font-size: 12px; color: var(--text-dim
 .priceHead { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 6px; flex-wrap: wrap; gap: 6px; }
 .priceHead .sym { font-family: var(--mono); font-size: 22px; font-weight: 700; }
 .symRow { display: flex; align-items: center; gap: 6px; }
-.iconToggleBtn { width: 26px; height: 26px; padding: 0; background: var(--panel2); border: 1px solid var(--border); border-radius: 7px; font-size: 13px; line-height: 1; cursor: pointer; }
-.iconToggleBtn.on { background: rgba(232,169,59,.18); border-color: var(--gold); }
+.iconToggleBtn { width: 30px; height: 30px; padding: 0; background: var(--panel2); border: 2px solid var(--border); border-radius: 8px; font-size: 14px; line-height: 1; cursor: pointer; opacity: .5; filter: grayscale(1); }
+.iconToggleBtn.on { background: var(--gold); border-color: var(--gold); opacity: 1; filter: none; box-shadow: 0 0 0 2px rgba(232,169,59,.35); }
 .priceHead .name { font-size: 12px; color: var(--text-dim); margin-top: 2px; }
 .priceHead .px { text-align: right; }
 .priceHead .px .val { font-family: var(--mono); font-size: 24px; font-weight: 700; }
