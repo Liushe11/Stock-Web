@@ -117,6 +117,16 @@ canvas { width: 100%; display: block; background: var(--panel); border: 1px soli
 .mainTabs { display: flex; gap: 8px; margin-bottom: 14px; }
 .mainTabs button { flex: 1; background: var(--panel); border: 1px solid var(--border); color: var(--text-dim); font-weight: 700; font-size: 14px; padding: 12px 0; border-radius: 10px; cursor: pointer; }
 .mainTabs button.active { background: var(--gold); color: #171100; border-color: var(--gold); }
+
+.quickListRow { display: flex; gap: 8px; margin-bottom: 12px; }
+.quickListBtn { flex: 1; background: var(--panel2); border: 1px solid var(--border); color: var(--text-dim); font-size: 12px; font-weight: 600; padding: 8px 0; border-radius: 8px; cursor: pointer; }
+.quickListBtn.on { background: rgba(232,169,59,.18); border-color: var(--gold); color: var(--gold); }
+
+.campaignCard { border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin-bottom: 8px; background: var(--panel2); }
+.campaignCard summary { cursor: pointer; font-size: 13px; }
+.campaignStatus { font-family: var(--mono); font-size: 10px; padding: 2px 6px; border-radius: 4px; margin-right: 6px; }
+.campaignStatus.open { background: rgba(91,157,249,.18); color: var(--blue); }
+.campaignStatus.closed { background: var(--panel); color: var(--text-dim); }
 .txnForm { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
 .txnForm select, .txnForm input { background: var(--panel2); border: 1px solid var(--border); color: var(--text); font-family: var(--mono); font-size: 12px; padding: 8px; border-radius: 8px; flex: 1; min-width: 80px; }
 .tab.active { background: var(--gold); color: #171100; }
