@@ -1069,12 +1069,35 @@ export default function Home() {
           <div className="drawer" onClick={(e) => e.stopPropagation()}>
             <div className="drawerTabs">
               <button className={drawerTab === "watchlist" ? "active" : ""} onClick={() => setDrawerTab("watchlist")}>自选股</button>
+              <button className={drawerTab === "quant" ? "active" : ""} onClick={() => setDrawerTab("quant")}>量化候选池</button>
               <button className={drawerTab === "alerts" ? "active" : ""} onClick={() => setDrawerTab("alerts")}>预警提醒</button>
               <button className="drawerClose" onClick={() => setDrawerOpen(false)}>✕</button>
             </div>
             <div className="drawerBody">
               {drawerTab === "watchlist" && (
                 <Watchlist folders={folders} onPick={(s) => { setSymbolInput(s); runAnalysis(s); setDrawerOpen(false); }} onChange={updateFolders} currentSymbol={data ? data.symbol : null} />
+              )}
+              {drawerTab === "quant" && (
+                <div className="watchlistBox">
+                  <div className="watchlistHeader">
+                    <span>量化候选池</span>
+                    {data && (
+                      <button className="wlSmallBtn" onClick={() => toggleQuantList(data.symbol)}>
+                        {quant && quant.list.includes(data.symbol) ? `− 移除 ${data.symbol}` : `+ 加入 ${data.symbol}`}
+                      </button>
+                    )}
+                  </div>
+                  <div className="note">这里的股票会被"模拟量化"的策略引擎自动扫描交易。点上面的按钮把当前正在看的股票加进来，或点下面每个代码旁边的 × 移除。</div>
+                  <div className="wlSymbols" style={{ marginTop: 10 }}>
+                    {(!quant || quant.list.length === 0) && <span className="wlEmpty">候选池是空的</span>}
+                    {quant && quant.list.map((s) => (
+                      <span key={s} className="wlChip">
+                        <span onClick={() => { setSymbolInput(s); runAnalysis(s); setDrawerOpen(false); }}>{s}</span>
+                        <i onClick={() => toggleQuantList(s)}>×</i>
+                      </span>
+                    ))}
+                  </div>
+                </div>
               )}
               {drawerTab === "alerts" && (
                 <div className="watchlistBox">
