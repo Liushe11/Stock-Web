@@ -270,7 +270,7 @@ const Chart = forwardRef(function Chart({ chart, sup, res, pattern, markers, for
     const volH = cssH * 0.16;
     const axisTop = volTop + volH + 8;
 
-    const patternVals = pattern ? [pattern.buy, pattern.stop, pattern.target].filter((x) => x != null) : [];
+    const patternVals = pattern ? [pattern.buy, pattern.stop, pattern.target, pattern.target2].filter((x) => x != null) : [];
     const all = [...hi, ...lo, sup, res, costLine, ...patternVals].filter((x) => x !== null && x !== undefined && !isNaN(x));
     const maxP = Math.max(...all);
     const minP = Math.min(...all);
@@ -313,7 +313,8 @@ const Chart = forwardRef(function Chart({ chart, sup, res, pattern, markers, for
       ctx.fillStyle = "rgba(232,169,59,.07)";
       ctx.fillRect(x(startRel), priceTop, x(endRel) - x(startRel), priceH);
       if (pattern.stop != null) hLine(pattern.stop, "#FF5C5C", "止损 " + fmt(pattern.stop));
-      if (pattern.target != null) hLine(pattern.target, "#5BE0D8", "目标 " + fmt(pattern.target));
+      if (pattern.target != null) hLine(pattern.target, "#5BE0D8", "目标1 " + fmt(pattern.target));
+      if (pattern.target2 != null) hLine(pattern.target2, "#3FA9F5", "目标2 " + fmt(pattern.target2));
     } else {
       if (sup) hLine(sup, "#2FD675");
       if (res) hLine(res, "#FF5C5C");
@@ -763,7 +764,7 @@ function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital,
                 c.points && c.points.length
                   ? c.points.map((p) => ({ i: dateToIdx(p.date), price: p.price, label: p.label }))
                   : [{ i: entryIdx, price: entryExec.price, label: c.strategy }];
-              chartPattern = { points: patternPoints, stop: c.plannedStop, target: c.plannedTarget };
+              chartPattern = { points: patternPoints, stop: c.plannedStop, target: c.plannedTarget, target2: c.plannedTarget2 };
             }
             return (
               <details key={c.id} className="campaignCard">
@@ -773,7 +774,7 @@ function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital,
                 </summary>
                 <div className="note">开仓：{fmtDateTime(c.openedAt)}{c.closedAt ? ` · 平仓：${fmtDateTime(c.closedAt)}` : ""}</div>
                 <button className="wlSmallBtn" style={{ color: "var(--down)", borderColor: "var(--down)", marginBottom: 8 }} onClick={() => onDeleteCampaign(c.id, c.symbol)}>删除这笔记录</button>
-                <div className="note">买入价 ${fmt(entryExec ? entryExec.price : null)} · 计划止损 ${fmt(c.plannedStop)} · 计划目标 ${fmt(c.plannedTarget)}</div>
+                <div className="note">买入价 ${fmt(entryExec ? entryExec.price : null)} · 计划止损 ${fmt(c.plannedStop)} · 目标1 ${fmt(c.plannedTarget)}{c.plannedTarget2 ? ` · 目标2 ${fmt(c.plannedTarget2)}` : ""}</div>
                 {entryExec && entryExec.reason && <div className="note">开仓依据：{entryExec.reason}</div>}
                 {c.executions.map((e) => (
                   <div key={e.id} className="row">
