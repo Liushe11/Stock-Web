@@ -97,12 +97,12 @@ async function runQuantEngine(client) {
           reason = `已止盈过一次后，价格跌破MA20($${ma20[idx].toFixed(2)})，清仓剩余`;
         } else if (!milestones.target1 && openCampaign.plannedTarget && price >= openCampaign.plannedTarget) {
           action = "exit_partial";
-          reason = `到达目标价 $${openCampaign.plannedTarget.toFixed(2)}，减仓约$${ENTRY_SIZE_USD}止盈`;
+          reason = `到达第一目标价 $${openCampaign.plannedTarget.toFixed(2)}，减仓约$${ENTRY_SIZE_USD}止盈`;
           milestones.target1 = true;
-        } else if (!milestones.gain20 && price >= avgEntry * 1.2) {
+        } else if (!milestones.target2 && openCampaign.plannedTarget2 && price >= openCampaign.plannedTarget2) {
           action = "exit_partial";
-          reason = `浮盈达到+20%，再减仓约$${ENTRY_SIZE_USD}`;
-          milestones.gain20 = true;
+          reason = `到达第二目标价 $${openCampaign.plannedTarget2.toFixed(2)}，再减仓约$${ENTRY_SIZE_USD}`;
+          milestones.target2 = true;
         }
 
         if (action) {
@@ -143,6 +143,7 @@ async function runQuantEngine(client) {
               closedAt: null,
               plannedStop: setup.stop,
               plannedTarget: setup.target,
+              plannedTarget2: setup.target2 || null,
               // store points by DATE, not raw array index — the daily series
               // window shifts every day, so a raw index captured today won't
               // point at the same bar when re-fetched on a later day.
