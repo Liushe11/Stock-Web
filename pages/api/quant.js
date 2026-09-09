@@ -45,6 +45,38 @@ export default async function handler(req, res) {
     return res.status(200).json({ ok: true, list });
   }
 
+  // wipe all simulated trading history and reset cash to the initial amount —
+  // for clearing out bad data from before a bug fix, or just starting over.
+  // Does NOT touch the candidate pool (quant:list), only campaigns/cash.
+  if (req.method === "POST" && req.body?.action === "reset") {
+    const startingCapital = req.body.startingCapital != null ? Number(req.body.startingCapital) : DEFAULT_CAPITAL;
+    await client.set("quant:campaigns", JSON.stringify([]));
+    await client.set("quant:cash", String(startingCapital));
+    await client.set("quant:capitalBase", String(startingCapital));
+    return res.status(200).json({ ok: true, cash: startingCapital, capitalBase: startingCapital, campaigns: [] });
+  }
+
+  // remove a single bad/unwanted campaign, reversing exactly its net cash
+  // effect so the account stays internally consistent (no need to nuke
+  // everything just because one or two trades look wrong).
+  if (req.method === "POST" && req.body?.action === "deleteCampaign") {
+    const { campaignId } = req.body;
+    if (!campaignId) return res.status(400).json({ error: "campaignId required" });
+    const campaignsRaw = await client.get("quant:campaigns");
+    const campaigns = campaignsRaw ? JSON.parse(campaignsRaw) : [];
+    const target = campaigns.find((c) => c.id === campaignId);
+    if (!target) return res.status(404).json({ error: "campaign not found" });
+    const buyCost = target.executions.filter((e) => e.type === "entry" || e.type === "add").reduce((a, e) => a + e.price * e.shares, 0);
+    const sellRevenue = target.executions.filter((e) => e.type === "exit").reduce((a, e) => a + e.price * e.shares, 0);
+    const cashRaw = await client.get("quant:cash");
+    let cash = cashRaw !== null && cashRaw !== undefined ? Number(cashRaw) : DEFAULT_CAPITAL;
+    cash = cash - sellRevenue + buyCost; // undo exactly what this campaign did to cash
+    const remaining = campaigns.filter((c) => c.id !== campaignId);
+    await client.set("quant:campaigns", JSON.stringify(remaining));
+    await client.set("quant:cash", String(cash));
+    return res.status(200).json({ ok: true, campaigns: remaining, cash });
+  }
+
   // manual campaign action: open / add / exit / close — lets the user record
   // trades themselves too, not only the automated scanner.
   if (req.method === "POST" && req.body?.action === "execute") {
