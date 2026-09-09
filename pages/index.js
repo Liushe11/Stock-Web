@@ -16,6 +16,12 @@ function fmtBig(n) {
   if (n >= 1e3) return (n / 1e3).toFixed(1) + "K";
   return n.toFixed(0);
 }
+function fmtDateTime(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return iso.slice(0, 10);
+  return d.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+}
 
 const TABS = [
   { key: "long", label: "长线" },
@@ -655,7 +661,7 @@ function AnalysisTab({ data, tf, summary, txnForm, setTxnForm, onAdd, onDelete, 
   );
 }
 
-function QuantTab({ quant, quantPrices, onRefresh, onAdjustCapital, quantStatus, currentSymbol, onToggleList }) {
+function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital, onReset, onDeleteCampaign, quantStatus, currentSymbol, onToggleList }) {
   const [filter, setFilter] = useState("open");
   const [showAll, setShowAll] = useState(false);
 
@@ -705,8 +711,9 @@ function QuantTab({ quant, quantPrices, onRefresh, onAdjustCapital, quantStatus,
         </div>
         <button className="wlSmallBtn" style={{ marginTop: 10 }} onClick={onAdjustCapital}>调整模拟资金</button>
         <button className="wlSmallBtn" style={{ marginTop: 10, marginLeft: 8 }} onClick={onRefresh}>刷新</button>
+        <button className="wlSmallBtn" style={{ marginTop: 10, marginLeft: 8, color: "var(--down)", borderColor: "var(--down)" }} onClick={onReset}>清空重置账户</button>
         {quantStatus && <div className="note">{quantStatus}</div>}
-        <div className="note">初始模拟资金 $10,000（可调整），策略引擎每次扫描自动按5%资金开仓，用真实延迟行情跑，不是真钱。</div>
+        <div className="note">初始模拟资金 $10,000（可调整），策略引擎固定按每笔$500开仓/加仓/减仓，用真实延迟行情跑，不是真钱。当天开的仓，止盈类逻辑至少要等到下一个交易日才会生效（止损例外，随时可能触发）。</div>
       </div>
 
       <div className="section">
@@ -743,20 +750,42 @@ function QuantTab({ quant, quantPrices, onRefresh, onAdjustCapital, quantStatus,
             const price = quantPrices[c.symbol];
             const unrealized = c.status === "open" && price ? (price - buyCost / buys) * held : 0;
             const pnl = c.status === "closed" ? sellRevenue - buyCost : unrealized;
+            const chart = quantCharts[c.symbol];
+            const entryExec = c.executions.find((e) => e.type === "entry");
+            let chartPattern = null;
+            if (chart && entryExec) {
+              const dateToIdx = (dateStr) => {
+                const localIdx = chart.dates.findIndex((d) => d.slice(0, 10) >= dateStr.slice(0, 10));
+                return (localIdx === -1 ? chart.dates.length - 1 : localIdx) + (chart.offset || 0);
+              };
+              const entryIdx = dateToIdx(entryExec.date);
+              const patternPoints =
+                c.points && c.points.length
+                  ? c.points.map((p) => ({ i: dateToIdx(p.date), price: p.price, label: p.label }))
+                  : [{ i: entryIdx, price: entryExec.price, label: c.strategy }];
+              chartPattern = { points: patternPoints, stop: c.plannedStop, target: c.plannedTarget };
+            }
             return (
               <details key={c.id} className="campaignCard">
                 <summary>
                   <span className={"campaignStatus " + (c.status === "open" ? "open" : "closed")}>{c.status === "open" ? "持仓中" : "已平仓"}</span>
                   <b>{c.symbol}</b> · {c.strategy} · <span className={pnl >= 0 ? "up" : "down"}>${fmt(pnl)}</span>
                 </summary>
-                <div className="note">开仓：{c.openedAt.slice(0, 10)}{c.closedAt ? ` · 平仓：${c.closedAt.slice(0, 10)}` : ""}</div>
-                <div className="note">计划止损 ${fmt(c.plannedStop)} / 计划目标 ${fmt(c.plannedTarget)}</div>
+                <div className="note">开仓：{fmtDateTime(c.openedAt)}{c.closedAt ? ` · 平仓：${fmtDateTime(c.closedAt)}` : ""}</div>
+                <button className="wlSmallBtn" style={{ color: "var(--down)", borderColor: "var(--down)", marginBottom: 8 }} onClick={() => onDeleteCampaign(c.id, c.symbol)}>删除这笔记录</button>
+                <div className="note">买入价 ${fmt(entryExec ? entryExec.price : null)} · 计划止损 ${fmt(c.plannedStop)} · 计划目标 ${fmt(c.plannedTarget)}</div>
+                {entryExec && entryExec.reason && <div className="note">开仓依据：{entryExec.reason}</div>}
                 {c.executions.map((e) => (
                   <div key={e.id} className="row">
-                    <div className="k">{e.date.slice(0, 10)} · {e.type === "entry" ? "建仓" : e.type === "add" ? "加仓" : "减仓/平仓"}</div>
+                    <div className="k">{fmtDateTime(e.date)} · {e.type === "entry" ? "建仓" : e.type === "add" ? "加仓" : "减仓/平仓"}</div>
                     <div className="v">${fmt(e.price)} × {e.shares}</div>
                   </div>
                 ))}
+                {chart ? (
+                  <Chart chart={chart} sup={null} res={null} pattern={chartPattern} />
+                ) : (
+                  <div className="note">图表加载中...</div>
+                )}
               </details>
             );
           })}
@@ -791,6 +820,7 @@ export default function Home() {
   const [mainTab, setMainTab] = useState("basic");
   const [quant, setQuant] = useState(null);
   const [quantPrices, setQuantPrices] = useState({});
+  const [quantCharts, setQuantCharts] = useState({});
   const [quantStatus, setQuantStatus] = useState("");
 
   async function loadQuant() {
@@ -799,12 +829,16 @@ export default function Home() {
       const d = await res.json();
       if (d.ok) {
         setQuant(d);
-        const symbols = [...new Set(d.campaigns.filter((c) => c.status === "open").map((c) => c.symbol))];
+        // fetch full data (price + chart) for every symbol that has ANY campaign
+        // (open or closed), so campaign cards can show a real chart with the
+        // entry/stop/target marked, not just a price number.
+        const symbols = [...new Set(d.campaigns.map((c) => c.symbol))];
         symbols.forEach(async (s) => {
           try {
             const r = await fetch(`/api/analyze?symbol=${encodeURIComponent(s)}`);
             const j = await r.json();
             if (j.price) setQuantPrices((p) => ({ ...p, [s]: j.price }));
+            if (j.chart) setQuantCharts((p) => ({ ...p, [s]: j.chart }));
           } catch (e) {}
         });
       }
@@ -824,6 +858,38 @@ export default function Home() {
       });
       const d = await res.json();
       if (d.ok) { setQuantStatus("已更新"); loadQuant(); } else setQuantStatus(d.error || "未配置数据库");
+    } catch (e) { setQuantStatus("失败：" + e.message); }
+    setTimeout(() => setQuantStatus(""), 3000);
+  }
+
+  async function resetQuantAccount() {
+    if (!window.confirm("会清空所有模拟交易记录并把现金重置为初始金额，无法撤销，确定吗？")) return;
+    const startingStr = window.prompt("重置后的初始资金：", "10000");
+    if (!startingStr) return;
+    const startingCapital = Number(startingStr);
+    if (!startingCapital) return;
+    try {
+      const res = await fetch("/api/quant", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "reset", startingCapital }),
+      });
+      const d = await res.json();
+      if (d.ok) { setQuantStatus("已重置"); loadQuant(); } else setQuantStatus(d.error || "未配置数据库");
+    } catch (e) { setQuantStatus("失败：" + e.message); }
+    setTimeout(() => setQuantStatus(""), 3000);
+  }
+
+  async function deleteQuantCampaign(campaignId, symbol) {
+    if (!window.confirm(`删除 ${symbol} 这笔交易记录？会同步撤销它对现金余额的影响，无法撤销。`)) return;
+    try {
+      const res = await fetch("/api/quant", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "deleteCampaign", campaignId }),
+      });
+      const d = await res.json();
+      if (d.ok) { setQuantStatus("已删除"); loadQuant(); } else setQuantStatus(d.error || "未配置数据库");
     } catch (e) { setQuantStatus("失败：" + e.message); }
     setTimeout(() => setQuantStatus(""), 3000);
   }
@@ -1215,7 +1281,7 @@ export default function Home() {
           </div>
 
           {mainTab === "quant" ? (
-            <QuantTab quant={quant} quantPrices={quantPrices} onRefresh={loadQuant} onAdjustCapital={adjustQuantCapital} quantStatus={quantStatus} currentSymbol={data.symbol} onToggleList={toggleQuantList} />
+            <QuantTab quant={quant} quantPrices={quantPrices} quantCharts={quantCharts} onRefresh={loadQuant} onAdjustCapital={adjustQuantCapital} onReset={resetQuantAccount} onDeleteCampaign={deleteQuantCampaign} quantStatus={quantStatus} currentSymbol={data.symbol} onToggleList={toggleQuantList} />
           ) : mainTab === "analysis" ? (
             <AnalysisTab
               data={data}
