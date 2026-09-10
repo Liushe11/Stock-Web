@@ -740,22 +740,34 @@ function BacktestAllPanel({ symbols }) {
     setLoading(false);
   }
 
+  // note: each symbol's `trades` array from the API is capped at the most
+  // recent 30 for display — but `summary`/`byStrategy` reflect the FULL
+  // history. Deriving the pooled aggregate from `summary`/`byStrategy`
+  // (rather than re-deriving from the capped `trades` arrays) avoids quietly
+  // undercounting win rate for any symbol with more than 30 signals.
   const validResults = perSymbol.filter((p) => !p.error && p.summary && p.summary.count > 0);
-  const allTrades = validResults.flatMap((p) => p.trades.map((t) => ({ ...t, symbol: p.symbol })));
-  const aggregate = allTrades.length
+  const totalCount = validResults.reduce((a, p) => a + p.summary.count, 0);
+  const totalWins = validResults.reduce((a, p) => a + p.summary.wins, 0);
+  const totalPnlDollar = validResults.reduce((a, p) => a + (p.summary.totalPnlDollar || 0), 0);
+  const aggregate = totalCount
     ? {
-        count: allTrades.length,
-        wins: allTrades.filter((t) => t.win).length,
-        winRate: (allTrades.filter((t) => t.win).length / allTrades.length) * 100,
-        avgReturn: allTrades.reduce((a, t) => a + t.returnPct, 0) / allTrades.length,
-        avgHoldDays: allTrades.reduce((a, t) => a + t.holdDays, 0) / allTrades.length,
+        count: totalCount,
+        wins: totalWins,
+        winRate: (totalWins / totalCount) * 100,
+        avgReturn: validResults.reduce((a, p) => a + p.summary.avgReturn * p.summary.count, 0) / totalCount,
+        avgHoldDays: validResults.reduce((a, p) => a + p.summary.avgHoldDays * p.summary.count, 0) / totalCount,
+        totalPnlDollar,
+        startingCapital: 10000,
+        endingCapital: 10000 + totalPnlDollar,
       }
     : null;
   const byStrategyAll = {};
-  allTrades.forEach((t) => {
-    if (!byStrategyAll[t.strategy]) byStrategyAll[t.strategy] = { count: 0, wins: 0 };
-    byStrategyAll[t.strategy].count += 1;
-    if (t.win) byStrategyAll[t.strategy].wins += 1;
+  validResults.forEach((p) => {
+    Object.entries(p.byStrategy || {}).forEach(([name, s]) => {
+      if (!byStrategyAll[name]) byStrategyAll[name] = { count: 0, wins: 0 };
+      byStrategyAll[name].count += s.count;
+      byStrategyAll[name].wins += s.wins;
+    });
   });
 
   return (
@@ -774,8 +786,9 @@ function BacktestAllPanel({ symbols }) {
         <div style={{ marginTop: 12 }}>
           {aggregate ? (
             <>
-              <div className={"decisionBox " + (aggregate.winRate >= 50 ? "buy" : "avoid")}>
+              <div className={"decisionBox " + (aggregate.totalPnlDollar >= 0 ? "buy" : "avoid")}>
                 <div className="verdict">总胜率 {fmt(aggregate.winRate, 0)}%（{aggregate.wins}/{aggregate.count}）</div>
+                <div className="reason">假设每支股票各自独立从$10,000起始、固定每笔$500仓位：全部信号合计盈亏 {aggregate.totalPnlDollar >= 0 ? "+" : ""}${fmt(aggregate.totalPnlDollar)}</div>
                 <div className="metrics">
                   <div className="metric"><div className="k">已测股票数</div><div className="v">{perSymbol.length}</div></div>
                   <div className="metric"><div className="k">平均单笔收益</div><div className="v">{fmtPct(aggregate.avgReturn)}</div></div>
@@ -807,7 +820,7 @@ function BacktestAllPanel({ symbols }) {
                 ) : p.summary.count === 0 ? (
                   <span className="note">无触发</span>
                 ) : (
-                  <span>{fmt(p.summary.winRate, 0)}%（{p.summary.wins}/{p.summary.count}）· 平均{fmt(p.summary.avgHoldDays, 0)}天</span>
+                  <span>{fmt(p.summary.winRate, 0)}%（{p.summary.wins}/{p.summary.count}）· <span className={p.summary.totalPnlDollar >= 0 ? "up" : "down"}>${fmt(p.summary.totalPnlDollar)}</span> · 平均{fmt(p.summary.avgHoldDays, 0)}天</span>
                 )}
               </summary>
               {!p.error && p.summary.count > 0 && (
@@ -822,7 +835,7 @@ function BacktestAllPanel({ symbols }) {
                   {p.trades.slice().reverse().map((t, i) => (
                     <div key={i} className="row">
                       <div className="k">{t.entryDate} {t.strategy} → {t.exitDate}（{t.exitReason}）</div>
-                      <div className="v"><span className={t.win ? "up" : "down"}>{fmtPct(t.returnPct)}</span></div>
+                      <div className="v"><span className={t.win ? "up" : "down"}>{fmtPct(t.returnPct)} · ${fmt(t.pnlDollar)}</span></div>
                     </div>
                   ))}
                 </>
@@ -872,6 +885,9 @@ function BacktestPanel({ currentSymbol }) {
             <div className="note">过去5年里，这支股票没有触发过任何一次策略信号。</div>
           ) : (
             <>
+              <div className={"decisionBox " + (result.summary.totalPnlDollar >= 0 ? "buy" : "avoid")}>
+                <div className="verdict">假设$10,000起始，固定每笔$500仓位：${fmt(result.summary.endingCapital)}（{result.summary.totalPnlDollar >= 0 ? "+" : ""}${fmt(result.summary.totalPnlDollar)}）</div>
+              </div>
               <div className="twoCol">
                 <div>
                   <div className="row"><div className="k">触发次数</div><div className="v">{result.summary.count}</div></div>
@@ -880,8 +896,8 @@ function BacktestPanel({ currentSymbol }) {
                 </div>
                 <div>
                   <div className="row"><div className="k">平均单笔收益</div><div className="v"><span className={result.summary.avgReturn >= 0 ? "up" : "down"}>{fmtPct(result.summary.avgReturn)}</span></div></div>
-                  <div className="row"><div className="k">平均盈利笔</div><div className="v"><span className="up">{fmtPct(result.summary.avgWin)}</span></div></div>
-                  <div className="row"><div className="k">平均亏损笔</div><div className="v"><span className="down">{fmtPct(result.summary.avgLoss)}</span></div></div>
+                  <div className="row"><div className="k">平均盈利笔</div><div className="v"><span className="up">{fmtPct(result.summary.avgWin)}（${fmt(result.summary.avgWinDollar)}）</span></div></div>
+                  <div className="row"><div className="k">平均亏损笔</div><div className="v"><span className="down">{fmtPct(result.summary.avgLoss)}（${fmt(result.summary.avgLossDollar)}）</span></div></div>
                 </div>
               </div>
               <div className="colHead" style={{ marginTop: 10 }}>按策略拆分</div>
@@ -895,7 +911,7 @@ function BacktestPanel({ currentSymbol }) {
               {result.trades.slice().reverse().map((t, i) => (
                 <div key={i} className="row">
                   <div className="k">{t.entryDate} {t.strategy} → {t.exitDate}（{t.exitReason}）</div>
-                  <div className="v"><span className={t.win ? "up" : "down"}>{fmtPct(t.returnPct)}</span></div>
+                  <div className="v"><span className={t.win ? "up" : "down"}>{fmtPct(t.returnPct)} · ${fmt(t.pnlDollar)}</span></div>
                 </div>
               ))}
             </>
