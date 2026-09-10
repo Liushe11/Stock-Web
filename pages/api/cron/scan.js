@@ -43,6 +43,24 @@ async function runQuantEngine(client) {
     return { skipped: true, reason: "当前不在美股交易时段（美东9:30-16:00，工作日），跳过本次量化扫描", executed: [] };
   }
 
+  // market regime check — swing setups don't exist in a vacuum. In a weak/
+  // downtrending market, even a textbook pattern is fighting the tape, so
+  // only relative-strength ("uptrend"-bucket) setups are allowed through;
+  // counter-trend reversal buys are paused until the market itself stabilizes.
+  let marketRegime = "unknown";
+  try {
+    const spyResult = await fetchYahoo("SPY", "6mo", "1d");
+    const spySeries = toSeries(spyResult);
+    if (spySeries.close && spySeries.close.length >= 50) {
+      const spyC = spySeries.close;
+      const spyIdx = spyC.length - 1;
+      const spyMa50 = sma(spyC, 50)[spyIdx];
+      marketRegime = spyMa50 !== null && spyC[spyIdx] >= spyMa50 ? "healthy" : "weak";
+    }
+  } catch (e) {
+    marketRegime = "unknown"; // if SPY fetch fails, don't block trading on it
+  }
+
   const listRaw = await client.get("quant:list");
   const quantList = listRaw ? JSON.parse(listRaw) : [];
   const campaignsRaw = await client.get("quant:campaigns");
@@ -128,7 +146,12 @@ async function runQuantEngine(client) {
         }
       } else if (quantList.includes(symbol)) {
         if (price === null || price === undefined || isNaN(price)) continue;
-        const setups = computeQuantStrategies(dates, o, c, h, l, v, idx);
+        let setups = computeQuantStrategies(dates, o, c, h, l, v, idx);
+        // in a weak/downtrending market, only relative-strength ("uptrend"
+        // bucket) setups are allowed — counter-trend reversal buys are paused
+        // until the broad market itself stabilizes (too many bears in control
+        // to trust a bottom-reversal signal in an individual name).
+        if (marketRegime === "weak") setups = setups.filter((s) => s.bucket === "uptrend");
         const setup = setups[0]; // if more than one fires the same day, take the first (sorted by detection order: uptrend strategies first)
         if (setup) {
           const shares = Math.floor(ENTRY_SIZE_USD / price);
@@ -138,6 +161,8 @@ async function runQuantEngine(client) {
               symbol,
               strategy: setup.strategy,
               bucket: setup.bucket,
+              rewardRiskRatio: setup.rewardRiskRatio || null,
+              marketRegimeAtEntry: marketRegime,
               status: "open",
               openedAt: new Date().toISOString(),
               closedAt: null,
@@ -173,7 +198,7 @@ async function runQuantEngine(client) {
 
   await client.set("quant:campaigns", JSON.stringify(campaigns));
   await client.set("quant:cash", String(cash));
-  return { skipped: false, executed: results };
+  return { skipped: false, marketRegime, executed: results };
 }
 
 
