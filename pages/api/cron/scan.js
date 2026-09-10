@@ -13,6 +13,13 @@ const QUANT_DEFAULT_CAPITAL = 10000;
 // open campaigns daily per the exit plan: first target -> sell half, +20%
 // gain from entry -> sell half of what's left, close below MA20 (after first
 // target taken) or below the planned stop -> exit all. ----------
+// bump this whenever strategy logic changes meaningfully (new gate, new
+// strategy, changed thresholds) — every campaign records the version that
+// was active when it opened, so win rate can be compared version-to-version
+// even though individual swing trades take days/weeks to resolve and old and
+// new campaigns are inevitably open side by side.
+const STRATEGY_VERSION = "v8-2026-09-10-rr-gate-market-regime";
+
 const RISK_PCT_PER_TRADE = 0.01; // kept for reference, no longer used for sizing
 const MAX_POSITION_PCT = 0.25; // kept for reference, no longer used for sizing
 const ENTRY_SIZE_USD = 500; // fixed dollar size per entry/add-on/partial-exit — simple and consistent, per your instruction
@@ -163,6 +170,7 @@ async function runQuantEngine(client) {
               bucket: setup.bucket,
               rewardRiskRatio: setup.rewardRiskRatio || null,
               marketRegimeAtEntry: marketRegime,
+              strategyVersion: STRATEGY_VERSION,
               status: "open",
               openedAt: new Date().toISOString(),
               closedAt: null,
