@@ -774,7 +774,8 @@ function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital,
                 </summary>
                 <div className="note">开仓：{fmtDateTime(c.openedAt)}{c.closedAt ? ` · 平仓：${fmtDateTime(c.closedAt)}` : ""}</div>
                 <button className="wlSmallBtn" style={{ color: "var(--down)", borderColor: "var(--down)", marginBottom: 8 }} onClick={() => onDeleteCampaign(c.id, c.symbol)}>删除这笔记录</button>
-                <div className="note">买入价 ${fmt(entryExec ? entryExec.price : null)} · 计划止损 ${fmt(c.plannedStop)} · 目标1 ${fmt(c.plannedTarget)}{c.plannedTarget2 ? ` · 目标2 ${fmt(c.plannedTarget2)}` : ""}</div>
+                <div className="note">买入价 ${fmt(entryExec ? entryExec.price : null)} · 计划止损 ${fmt(c.plannedStop)} · 目标1 ${fmt(c.plannedTarget)}{c.plannedTarget2 ? ` · 目标2 ${fmt(c.plannedTarget2)}` : ""}{c.rewardRiskRatio ? ` · 盈亏比 1:${c.rewardRiskRatio}` : ""}</div>
+                {c.marketRegimeAtEntry && <div className="note">开仓时大盘环境：{c.marketRegimeAtEntry === "healthy" ? "健康（SPY站上50日均线）" : c.marketRegimeAtEntry === "weak" ? "偏弱（SPY跌破50日均线，仅放行趋势型策略）" : "未知"}</div>}
                 {entryExec && entryExec.reason && <div className="note">开仓依据：{entryExec.reason}</div>}
                 {c.executions.map((e) => (
                   <div key={e.id} className="row">
