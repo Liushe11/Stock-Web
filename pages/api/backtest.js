@@ -4,6 +4,8 @@ const { computeQuantStrategies } = require("../../lib/analyze");
 export const config = { maxDuration: 60 };
 
 const MAX_HOLD_DAYS = 60; // if neither target nor stop is hit within this many trading days, close the simulated trade at whatever the price is then (counted as a win/loss by sign, tagged "timeout")
+const ENTRY_SIZE_USD = 500; // same fixed position size as the live quant engine, so backtest $ figures are directly comparable
+const STARTING_CAPITAL = 10000;
 
 // Simplified backtest: replays the exact same entry detector used live
 // (computeQuantStrategies) day by day. Each simulated trade closes fully and
@@ -32,6 +34,8 @@ function backtestSymbol(dates, o, c, h, l, v) {
         exitPrice = c[exitIdx];
         exitReason = "超时平仓";
       }
+      const shares = Math.floor(ENTRY_SIZE_USD / entryPrice) || 0;
+      const pnlDollar = (exitPrice - entryPrice) * shares;
       trades.push({
         strategy: s.strategy,
         bucket: s.bucket,
@@ -43,6 +47,8 @@ function backtestSymbol(dates, o, c, h, l, v) {
         returnPct: ((exitPrice - entryPrice) / entryPrice) * 100,
         holdDays: exitIdx - idx,
         win: exitPrice > entryPrice,
+        shares,
+        pnlDollar,
       });
       idx = exitIdx + 1; // no overlapping trades on the same symbol, matching live behavior
     } else {
@@ -73,6 +79,9 @@ export default async function handler(req, res) {
     const avgWin = trades.filter((t) => t.win).reduce((a, t) => a + t.returnPct, 0) / (wins || 1);
     const losses = trades.length - wins;
     const avgLoss = trades.filter((t) => !t.win).reduce((a, t) => a + t.returnPct, 0) / (losses || 1);
+    const totalPnlDollar = trades.reduce((a, t) => a + t.pnlDollar, 0);
+    const avgWinDollar = trades.filter((t) => t.win).reduce((a, t) => a + t.pnlDollar, 0) / (wins || 1);
+    const avgLossDollar = trades.filter((t) => !t.win).reduce((a, t) => a + t.pnlDollar, 0) / (losses || 1);
 
     const byStrategy = {};
     trades.forEach((t) => {
@@ -85,7 +94,20 @@ export default async function handler(req, res) {
       ok: true,
       symbol,
       trades: trades.slice(-30), // most recent 30 for display; summary stats use the full set
-      summary: { count: trades.length, wins, winRate, avgReturn, avgHoldDays, avgWin, avgLoss },
+      summary: {
+        count: trades.length,
+        wins,
+        winRate,
+        avgReturn,
+        avgHoldDays,
+        avgWin,
+        avgLoss,
+        startingCapital: STARTING_CAPITAL,
+        totalPnlDollar,
+        endingCapital: STARTING_CAPITAL + totalPnlDollar,
+        avgWinDollar,
+        avgLossDollar,
+      },
       byStrategy,
     });
   } catch (err) {
