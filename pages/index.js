@@ -662,6 +662,214 @@ function AnalysisTab({ data, tf, summary, txnForm, setTxnForm, onAdd, onDelete, 
   );
 }
 
+const STRATEGY_CHEAT_SHEET = [
+  {
+    bucket: "上升趋势 · 顺势买法",
+    strategies: [
+      { name: "VCP波动收敛突破", trigger: "60-180天内任一窗口，连续2-3次回撤幅度递减，最后一次回撤≤15%，近3日缩量至50日均量65%以下，放量(≥1.1-1.5x)突破拐点，综合匹配度≥80分", stop: "最后一次回撤低点/拐点下方2.5%，取更紧的" },
+      { name: "长期三角收敛突破", trigger: "90-320天内任一窗口，压力点走平或下移+支撑点抬高，近30日波动区间收窄到90-150日前的65%以下，放量(≥1.3x)突破压力点", stop: "收敛区间支撑低点下方3%" },
+      { name: "杯柄形态突破", trigger: "经典杯柄形态，柄部窄幅缩量整理后突破柄部高点", stop: "柄部低点下方" },
+      { name: "缩量回踩买点", trigger: "上升趋势中回踩到上升中的均线，缩量企稳后收阳反弹", stop: "回踩低点下方" },
+    ],
+  },
+  {
+    bucket: "下降趋势反转 · 抄底反转买法",
+    strategies: [
+      { name: "双底反转", trigger: "双底颈线突破 且 5个交易日内重新站上MA50（双重确认，缺一不可）", stop: "双底最低点下方" },
+      { name: "弹簧结构反转 (Wyckoff Spring)", trigger: "假跌破支撑位后迅速收回站上（洗盘挖坑陷阱反转）", stop: "假跌破低点下方" },
+      { name: "底部反转六问清单", trigger: "Wyckoff六问：不再创新低/抛压衰竭/HH-HL结构/压力测试偏强/突破站稳，至少4/5项通过+确认突破", stop: "近期低点下方" },
+    ],
+  },
+];
+
+function StrategyCheatSheet() {
+  return (
+    <div>
+      <div className="watchlistHeader"><span>策略速查表</span></div>
+      <div className="note" style={{ marginBottom: 10 }}>
+        所有策略的目标价逻辑统一：优先用现价上方最近的未回补缺口当目标1（比数学测量目标更近才采用），第二个未回补缺口或52周最高价当目标2（哪个更近用哪个）。开仓统一固定约$500，触发前还要过两道关：①盈亏比至少1:1.5，不够直接不开仓；②大盘环境（SPY是否站上50日均线）偏弱时，只放行"上升趋势"类策略，暂停"下降趋势反转"类策略。
+      </div>
+      {STRATEGY_CHEAT_SHEET.map((group) => (
+        <div key={group.bucket} style={{ marginBottom: 14 }}>
+          <div className="colHead">{group.bucket}</div>
+          {group.strategies.map((s) => (
+            <div key={s.name} style={{ borderBottom: "1px solid rgba(255,255,255,.05)", padding: "8px 0" }}>
+              <div className="checklistQ">{s.name}</div>
+              <div className="checklistDetail">触发：{s.trigger}</div>
+              <div className="checklistDetail">止损：{s.stop}</div>
+            </div>
+          ))}
+        </div>
+      ))}
+      <div className="note">持仓管理（所有策略统一）：到目标1减仓约$500止盈 → 到目标2再减仓约$500 → 已止盈过一次后跌破MA20清剩余 → 任何时候跌破止损立即全部清仓。当天开的新仓，止盈类退出至少要等到下一个交易日才生效，止损随时可触发。</div>
+    </div>
+  );
+}
+
+function BacktestAllPanel() {
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState("");
+  const [expandedSymbol, setExpandedSymbol] = useState(null);
+
+  async function runAll() {
+    setLoading(true);
+    setError("");
+    setResult(null);
+    try {
+      const res = await fetch("/api/backtest-all");
+      const d = await res.json();
+      if (d.ok) setResult(d);
+      else setError(d.error || "回测失败");
+    } catch (e) {
+      setError("回测失败：" + e.message);
+    }
+    setLoading(false);
+  }
+
+  return (
+    <div className="section" style={{ borderColor: "var(--gold)" }}>
+      <div className="secTitle">一键回测候选池（重点看这个）</div>
+      <div className="note" style={{ marginBottom: 8 }}>把量化候选池里的所有股票，用现在这套策略逻辑，在各自近3年历史数据上跑一遍。每支股票单独触发、单独统计，最后把所有信号汇总算一个总胜率。候选池股票多的话可能要跑几十秒，请耐心等。</div>
+      <button className="wlSmallBtn" onClick={runAll} disabled={loading}>{loading ? "回测中，请稍候..." : "开始回测整个候选池"}</button>
+      {error && <div className="note" style={{ color: "var(--down)" }}>{error}</div>}
+
+      {result && (
+        <div style={{ marginTop: 12 }}>
+          {!result.aggregate ? (
+            <div className="note">候选池里的股票在近3年历史数据上都没有触发过任何策略信号。</div>
+          ) : (
+            <>
+              <div className={"decisionBox " + (result.aggregate.winRate >= 50 ? "buy" : "avoid")}>
+                <div className="verdict">总胜率 {fmt(result.aggregate.winRate, 0)}%（{result.aggregate.wins}/{result.aggregate.count}）</div>
+                <div className="metrics">
+                  <div className="metric"><div className="k">扫描股票数</div><div className="v">{result.symbolsScanned}</div></div>
+                  <div className="metric"><div className="k">平均单笔收益</div><div className="v">{fmtPct(result.aggregate.avgReturn)}</div></div>
+                  <div className="metric"><div className="k">平均持仓天数</div><div className="v">{fmt(result.aggregate.avgHoldDays, 0)}天</div></div>
+                </div>
+              </div>
+
+              <div className="colHead" style={{ marginTop: 12 }}>按策略拆分（全部股票汇总）</div>
+              {Object.entries(result.byStrategyAll)
+                .sort((a, b) => b[1].count - a[1].count)
+                .map(([name, s]) => (
+                  <div key={name} className="row">
+                    <div className="k">{name}</div>
+                    <div className="v">{fmt((s.wins / s.count) * 100, 0)}%（{s.wins}/{s.count}）</div>
+                  </div>
+                ))}
+
+              <div className="colHead" style={{ marginTop: 12 }}>按股票拆分（点开看明细，供你检查逻辑对不对）</div>
+              {result.perSymbol.map((p) => (
+                <details key={p.symbol} className="campaignCard" open={expandedSymbol === p.symbol} onToggle={(e) => setExpandedSymbol(e.target.open ? p.symbol : null)}>
+                  <summary>
+                    <b>{p.symbol}</b>{" "}
+                    {p.error ? (
+                      <span className="down">{p.error}</span>
+                    ) : p.summary.count === 0 ? (
+                      <span className="note">无触发</span>
+                    ) : (
+                      <span>{fmt(p.summary.winRate, 0)}%（{p.summary.wins}/{p.summary.count}）· 平均{fmt(p.summary.avgHoldDays, 0)}天</span>
+                    )}
+                  </summary>
+                  {!p.error && p.summary.count > 0 && (
+                    <>
+                      {Object.entries(p.byStrategy).map(([name, s]) => (
+                        <div key={name} className="row">
+                          <div className="k">{name}</div>
+                          <div className="v">{fmt((s.wins / s.count) * 100, 0)}%（{s.wins}/{s.count}）</div>
+                        </div>
+                      ))}
+                      <div className="note" style={{ marginTop: 6 }}>最近{p.trades.length}笔：</div>
+                      {p.trades.slice().reverse().map((t, i) => (
+                        <div key={i} className="row">
+                          <div className="k">{t.entryDate} {t.strategy} → {t.exitDate}（{t.exitReason}）</div>
+                          <div className="v"><span className={t.win ? "up" : "down"}>{fmtPct(t.returnPct)}</span></div>
+                        </div>
+                      ))}
+                    </>
+                  )}
+                </details>
+              ))}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function BacktestPanel({ currentSymbol }) {
+  const [symbol, setSymbol] = useState(currentSymbol || "");
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState("");
+
+  async function runBacktest() {
+    if (!symbol) return;
+    setLoading(true);
+    setError("");
+    setResult(null);
+    try {
+      const res = await fetch(`/api/backtest?symbol=${encodeURIComponent(symbol)}`);
+      const d = await res.json();
+      if (d.ok) setResult(d);
+      else setError(d.error || "回测失败");
+    } catch (e) {
+      setError("回测失败：" + e.message);
+    }
+    setLoading(false);
+  }
+
+  return (
+    <div className="section">
+      <div className="secTitle">历史回测</div>
+      <div className="note" style={{ marginBottom: 8 }}>在这支股票近5年的历史数据上重放一遍现在的策略逻辑（跟自动扫描用的是同一套判断），看过去触发过几次信号、胜率多少。每笔模拟交易在碰到止损/目标1/持仓超过{60}个交易日三者之一时结束，不模拟分批止盈，只看"最终是赚是亏"，图的是干净可比的胜率数字。</div>
+      <div className="txnForm">
+        <input placeholder="股票代码，如 AAPL" value={symbol} onChange={(e) => setSymbol(e.target.value.toUpperCase())} />
+        <button className="wlSmallBtn" onClick={runBacktest} disabled={loading}>{loading ? "回测中..." : "开始回测"}</button>
+      </div>
+      {error && <div className="note" style={{ color: "var(--down)" }}>{error}</div>}
+      {result && (
+        <div style={{ marginTop: 10 }}>
+          {result.summary.count === 0 ? (
+            <div className="note">过去5年里，这支股票没有触发过任何一次策略信号。</div>
+          ) : (
+            <>
+              <div className="twoCol">
+                <div>
+                  <div className="row"><div className="k">触发次数</div><div className="v">{result.summary.count}</div></div>
+                  <div className="row"><div className="k">胜率</div><div className="v">{fmt(result.summary.winRate, 0)}%（{result.summary.wins}/{result.summary.count}）</div></div>
+                  <div className="row"><div className="k">平均持仓天数</div><div className="v">{fmt(result.summary.avgHoldDays, 0)}天</div></div>
+                </div>
+                <div>
+                  <div className="row"><div className="k">平均单笔收益</div><div className="v"><span className={result.summary.avgReturn >= 0 ? "up" : "down"}>{fmtPct(result.summary.avgReturn)}</span></div></div>
+                  <div className="row"><div className="k">平均盈利笔</div><div className="v"><span className="up">{fmtPct(result.summary.avgWin)}</span></div></div>
+                  <div className="row"><div className="k">平均亏损笔</div><div className="v"><span className="down">{fmtPct(result.summary.avgLoss)}</span></div></div>
+                </div>
+              </div>
+              <div className="colHead" style={{ marginTop: 10 }}>按策略拆分</div>
+              {Object.entries(result.byStrategy).map(([name, s]) => (
+                <div key={name} className="row">
+                  <div className="k">{name}</div>
+                  <div className="v">{fmt((s.wins / s.count) * 100, 0)}%（{s.wins}/{s.count}）</div>
+                </div>
+              ))}
+              <div className="colHead" style={{ marginTop: 10 }}>最近{result.trades.length}笔明细</div>
+              {result.trades.slice().reverse().map((t, i) => (
+                <div key={i} className="row">
+                  <div className="k">{t.entryDate} {t.strategy} → {t.exitDate}（{t.exitReason}）</div>
+                  <div className="v"><span className={t.win ? "up" : "down"}>{fmtPct(t.returnPct)}</span></div>
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital, onReset, onDeleteCampaign, quantStatus, currentSymbol, onToggleList }) {
   const [filter, setFilter] = useState("open");
   const [showAll, setShowAll] = useState(false);
@@ -692,6 +900,23 @@ function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital,
   const totalRealized = closedPnls.reduce((a, b) => a + b, 0);
   const totalReturn = ((totalEquity - quant.capitalBase) / quant.capitalBase) * 100;
 
+  // win rate by strategy version — since a single swing trade can take days
+  // to weeks to resolve, "did the last enhancement help" can't be judged from
+  // a couple of trades right after a code change. Grouping closed trades by
+  // the strategyVersion recorded at open time lets that comparison happen
+  // naturally as each version's trades accumulate and close out.
+  const versionStats = {};
+  closedCampaigns.forEach((c) => {
+    const ver = c.strategyVersion || "未标记版本（早期交易）";
+    const buyCost = c.executions.filter((e) => e.type === "entry" || e.type === "add").reduce((a, e) => a + e.price * e.shares, 0);
+    const sellRevenue = c.executions.filter((e) => e.type === "exit").reduce((a, e) => a + e.price * e.shares, 0);
+    const pnl = sellRevenue - buyCost;
+    if (!versionStats[ver]) versionStats[ver] = { count: 0, wins: 0, pnl: 0 };
+    versionStats[ver].count += 1;
+    if (pnl > 0) versionStats[ver].wins += 1;
+    versionStats[ver].pnl += pnl;
+  });
+
   const shownCampaigns = filter === "open" ? openCampaigns : filter === "closed" ? closedCampaigns : campaigns;
 
   return (
@@ -717,6 +942,19 @@ function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital,
         <div className="note">初始模拟资金 $10,000（可调整），策略引擎固定按每笔$500开仓/加仓/减仓，用真实延迟行情跑，不是真钱。当天开的仓，止盈类逻辑至少要等到下一个交易日才会生效（止损例外，随时可能触发）。</div>
       </div>
 
+      {Object.keys(versionStats).length > 0 && (
+        <div className="section">
+          <div className="secTitle">按策略版本分组的胜率</div>
+          <div className="note" style={{ marginBottom: 8 }}>每次策略逻辑有实质改动都会换一个新版本号，只有"已平仓"的交易才会计入——这样能看出某次改动到底有没有让胜率变好，而不用去猜某笔交易是哪个版本触发的。</div>
+          {Object.entries(versionStats).map(([ver, s]) => (
+            <div key={ver} className="row">
+              <div className="k">{ver}</div>
+              <div className="v">{fmt((s.wins / s.count) * 100, 0)}%（{s.wins}/{s.count}）· <span className={s.pnl >= 0 ? "up" : "down"}>${fmt(s.pnl)}</span></div>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="section">
         <div className="secTitle">量化候选池</div>
         <div className="note">把想让策略引擎自动扫描的股票加进来（用价格页面上方的"🤖 量化"按钮切换），引擎会按"VCP波动收敛突破"策略自动开仓/止盈/止损。</div>
@@ -730,6 +968,9 @@ function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital,
           ))}
         </div>
       </div>
+
+      <BacktestAllPanel />
+      <BacktestPanel currentSymbol={currentSymbol} />
 
       <div className="section">
         <div className="secTitle">交易记录</div>
@@ -1139,9 +1380,11 @@ export default function Home() {
               <button className={drawerTab === "watchlist" ? "active" : ""} onClick={() => setDrawerTab("watchlist")}>自选股</button>
               <button className={drawerTab === "quant" ? "active" : ""} onClick={() => setDrawerTab("quant")}>量化候选池</button>
               <button className={drawerTab === "alerts" ? "active" : ""} onClick={() => setDrawerTab("alerts")}>预警提醒</button>
+              <button className={drawerTab === "cheatsheet" ? "active" : ""} onClick={() => setDrawerTab("cheatsheet")}>策略手册</button>
               <button className="drawerClose" onClick={() => setDrawerOpen(false)}>✕</button>
             </div>
             <div className="drawerBody">
+              {drawerTab === "cheatsheet" && <StrategyCheatSheet />}
               {drawerTab === "watchlist" && (
                 <Watchlist folders={folders} onPick={(s) => { setSymbolInput(s); runAnalysis(s); setDrawerOpen(false); }} onChange={updateFolders} currentSymbol={data ? data.symbol : null} />
               )}
