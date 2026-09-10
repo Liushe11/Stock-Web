@@ -706,51 +706,85 @@ function StrategyCheatSheet() {
   );
 }
 
-function BacktestAllPanel() {
+function BacktestAllPanel({ symbols }) {
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState(null);
+  const [progress, setProgress] = useState(null);
+  const [perSymbol, setPerSymbol] = useState([]);
   const [error, setError] = useState("");
   const [expandedSymbol, setExpandedSymbol] = useState(null);
 
   async function runAll() {
+    if (!symbols || symbols.length === 0) { setError("候选池是空的"); return; }
     setLoading(true);
     setError("");
-    setResult(null);
-    try {
-      const res = await fetch("/api/backtest-all");
-      const d = await res.json();
-      if (d.ok) setResult(d);
-      else setError(d.error || "回测失败");
-    } catch (e) {
-      setError("回测失败：" + e.message);
+    setPerSymbol([]);
+    const results = [];
+    // one symbol per request, run sequentially from the browser — this is
+    // what avoids the server-function timeout that hit when everything ran
+    // in a single request: each call is small and independent, and the UI
+    // updates as each one finishes instead of an all-or-nothing wait.
+    for (let i = 0; i < symbols.length; i++) {
+      const symbol = symbols[i];
+      setProgress({ done: i, total: symbols.length, current: symbol });
+      try {
+        const res = await fetch(`/api/backtest?symbol=${encodeURIComponent(symbol)}`);
+        const d = await res.json();
+        if (d.ok) results.push({ symbol, trades: d.trades, summary: d.summary, byStrategy: d.byStrategy });
+        else results.push({ symbol, error: d.error || "回测失败" });
+      } catch (e) {
+        results.push({ symbol, error: "请求失败：" + e.message });
+      }
+      setPerSymbol([...results]);
     }
+    setProgress({ done: symbols.length, total: symbols.length, current: null });
     setLoading(false);
   }
+
+  const validResults = perSymbol.filter((p) => !p.error && p.summary && p.summary.count > 0);
+  const allTrades = validResults.flatMap((p) => p.trades.map((t) => ({ ...t, symbol: p.symbol })));
+  const aggregate = allTrades.length
+    ? {
+        count: allTrades.length,
+        wins: allTrades.filter((t) => t.win).length,
+        winRate: (allTrades.filter((t) => t.win).length / allTrades.length) * 100,
+        avgReturn: allTrades.reduce((a, t) => a + t.returnPct, 0) / allTrades.length,
+        avgHoldDays: allTrades.reduce((a, t) => a + t.holdDays, 0) / allTrades.length,
+      }
+    : null;
+  const byStrategyAll = {};
+  allTrades.forEach((t) => {
+    if (!byStrategyAll[t.strategy]) byStrategyAll[t.strategy] = { count: 0, wins: 0 };
+    byStrategyAll[t.strategy].count += 1;
+    if (t.win) byStrategyAll[t.strategy].wins += 1;
+  });
 
   return (
     <div className="section" style={{ borderColor: "var(--gold)" }}>
       <div className="secTitle">一键回测候选池（重点看这个）</div>
-      <div className="note" style={{ marginBottom: 8 }}>把量化候选池里的所有股票，用现在这套策略逻辑，在各自近3年历史数据上跑一遍。每支股票单独触发、单独统计，最后把所有信号汇总算一个总胜率。候选池股票多的话可能要跑几十秒，请耐心等。</div>
+      <div className="note" style={{ marginBottom: 8 }}>把量化候选池里的所有股票，用现在这套策略逻辑，在各自近5年历史数据上跑一遍，一支一支来（不会超时），每测完一支就会更新下面的结果。最后把所有信号汇总算一个总胜率。</div>
       <button className="wlSmallBtn" onClick={runAll} disabled={loading}>{loading ? "回测中，请稍候..." : "开始回测整个候选池"}</button>
+      {progress && (
+        <div className="note">
+          {progress.current ? `正在测试 ${progress.done + 1}/${progress.total}：${progress.current}...` : `已完成 ${progress.done}/${progress.total}`}
+        </div>
+      )}
       {error && <div className="note" style={{ color: "var(--down)" }}>{error}</div>}
 
-      {result && (
+      {perSymbol.length > 0 && (
         <div style={{ marginTop: 12 }}>
-          {!result.aggregate ? (
-            <div className="note">候选池里的股票在近3年历史数据上都没有触发过任何策略信号。</div>
-          ) : (
+          {aggregate ? (
             <>
-              <div className={"decisionBox " + (result.aggregate.winRate >= 50 ? "buy" : "avoid")}>
-                <div className="verdict">总胜率 {fmt(result.aggregate.winRate, 0)}%（{result.aggregate.wins}/{result.aggregate.count}）</div>
+              <div className={"decisionBox " + (aggregate.winRate >= 50 ? "buy" : "avoid")}>
+                <div className="verdict">总胜率 {fmt(aggregate.winRate, 0)}%（{aggregate.wins}/{aggregate.count}）</div>
                 <div className="metrics">
-                  <div className="metric"><div className="k">扫描股票数</div><div className="v">{result.symbolsScanned}</div></div>
-                  <div className="metric"><div className="k">平均单笔收益</div><div className="v">{fmtPct(result.aggregate.avgReturn)}</div></div>
-                  <div className="metric"><div className="k">平均持仓天数</div><div className="v">{fmt(result.aggregate.avgHoldDays, 0)}天</div></div>
+                  <div className="metric"><div className="k">已测股票数</div><div className="v">{perSymbol.length}</div></div>
+                  <div className="metric"><div className="k">平均单笔收益</div><div className="v">{fmtPct(aggregate.avgReturn)}</div></div>
+                  <div className="metric"><div className="k">平均持仓天数</div><div className="v">{fmt(aggregate.avgHoldDays, 0)}天</div></div>
                 </div>
               </div>
 
               <div className="colHead" style={{ marginTop: 12 }}>按策略拆分（全部股票汇总）</div>
-              {Object.entries(result.byStrategyAll)
+              {Object.entries(byStrategyAll)
                 .sort((a, b) => b[1].count - a[1].count)
                 .map(([name, s]) => (
                   <div key={name} className="row">
@@ -758,41 +792,43 @@ function BacktestAllPanel() {
                     <div className="v">{fmt((s.wins / s.count) * 100, 0)}%（{s.wins}/{s.count}）</div>
                   </div>
                 ))}
-
-              <div className="colHead" style={{ marginTop: 12 }}>按股票拆分（点开看明细，供你检查逻辑对不对）</div>
-              {result.perSymbol.map((p) => (
-                <details key={p.symbol} className="campaignCard" open={expandedSymbol === p.symbol} onToggle={(e) => setExpandedSymbol(e.target.open ? p.symbol : null)}>
-                  <summary>
-                    <b>{p.symbol}</b>{" "}
-                    {p.error ? (
-                      <span className="down">{p.error}</span>
-                    ) : p.summary.count === 0 ? (
-                      <span className="note">无触发</span>
-                    ) : (
-                      <span>{fmt(p.summary.winRate, 0)}%（{p.summary.wins}/{p.summary.count}）· 平均{fmt(p.summary.avgHoldDays, 0)}天</span>
-                    )}
-                  </summary>
-                  {!p.error && p.summary.count > 0 && (
-                    <>
-                      {Object.entries(p.byStrategy).map(([name, s]) => (
-                        <div key={name} className="row">
-                          <div className="k">{name}</div>
-                          <div className="v">{fmt((s.wins / s.count) * 100, 0)}%（{s.wins}/{s.count}）</div>
-                        </div>
-                      ))}
-                      <div className="note" style={{ marginTop: 6 }}>最近{p.trades.length}笔：</div>
-                      {p.trades.slice().reverse().map((t, i) => (
-                        <div key={i} className="row">
-                          <div className="k">{t.entryDate} {t.strategy} → {t.exitDate}（{t.exitReason}）</div>
-                          <div className="v"><span className={t.win ? "up" : "down"}>{fmtPct(t.returnPct)}</span></div>
-                        </div>
-                      ))}
-                    </>
-                  )}
-                </details>
-              ))}
             </>
+          ) : (
+            !loading && <div className="note">候选池里的股票在近5年历史数据上都没有触发过任何策略信号。</div>
           )}
+
+          <div className="colHead" style={{ marginTop: 12 }}>按股票拆分（点开看明细，供你检查逻辑对不对）</div>
+          {perSymbol.map((p) => (
+            <details key={p.symbol} className="campaignCard" open={expandedSymbol === p.symbol} onToggle={(e) => setExpandedSymbol(e.target.open ? p.symbol : null)}>
+              <summary>
+                <b>{p.symbol}</b>{" "}
+                {p.error ? (
+                  <span className="down">{p.error}</span>
+                ) : p.summary.count === 0 ? (
+                  <span className="note">无触发</span>
+                ) : (
+                  <span>{fmt(p.summary.winRate, 0)}%（{p.summary.wins}/{p.summary.count}）· 平均{fmt(p.summary.avgHoldDays, 0)}天</span>
+                )}
+              </summary>
+              {!p.error && p.summary.count > 0 && (
+                <>
+                  {Object.entries(p.byStrategy).map(([name, s]) => (
+                    <div key={name} className="row">
+                      <div className="k">{name}</div>
+                      <div className="v">{fmt((s.wins / s.count) * 100, 0)}%（{s.wins}/{s.count}）</div>
+                    </div>
+                  ))}
+                  <div className="note" style={{ marginTop: 6 }}>最近{p.trades.length}笔：</div>
+                  {p.trades.slice().reverse().map((t, i) => (
+                    <div key={i} className="row">
+                      <div className="k">{t.entryDate} {t.strategy} → {t.exitDate}（{t.exitReason}）</div>
+                      <div className="v"><span className={t.win ? "up" : "down"}>{fmtPct(t.returnPct)}</span></div>
+                    </div>
+                  ))}
+                </>
+              )}
+            </details>
+          ))}
         </div>
       )}
     </div>
@@ -969,7 +1005,7 @@ function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital,
         </div>
       </div>
 
-      <BacktestAllPanel />
+      <BacktestAllPanel symbols={quant.list || []} />
       <BacktestPanel currentSymbol={currentSymbol} />
 
       <div className="section">
