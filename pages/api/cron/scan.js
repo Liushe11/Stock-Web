@@ -18,7 +18,7 @@ const QUANT_DEFAULT_CAPITAL = 10000;
 // was active when it opened, so win rate can be compared version-to-version
 // even though individual swing trades take days/weeks to resolve and old and
 // new campaigns are inevitably open side by side.
-const STRATEGY_VERSION = "v12-2026-09-13-relax-abe-double-bottom-symmetry-fix";
+const STRATEGY_VERSION = "v13-2026-09-13-dynamic-trail-anchor-soft-volume";
 
 const RISK_PCT_PER_TRADE = 0.01; // kept for reference, no longer used for sizing
 const MAX_POSITION_PCT = 0.25; // kept for reference, no longer used for sizing
@@ -91,6 +91,17 @@ async function runQuantEngine(client) {
       const price = c[idx];
       const ma20 = sma(c, 20);
       const ma50 = sma(c, 50);
+      const ma200 = sma(c, 200);
+      // per-campaign trailing-exit line: use whichever MA the strategy itself
+      // said to trail on (one notch faster than whatever MA the entry was
+      // based on — e.g. broke MA200 to enter -> trail on MA50; broke MA50 to
+      // enter -> trail on MA20). Falls back to MA50 for strategies that don't
+      // set this (VCP / cup&handle / W底 / bottom-checklist).
+      function trailMASeriesFor(period) {
+        if (period === 20) return ma20;
+        if (period === 200) return ma200;
+        return ma50;
+      }
 
       const openCampaign = campaigns.find((camp) => camp.symbol === symbol && camp.status === "open");
       if (openCampaign) {
@@ -108,6 +119,8 @@ async function runQuantEngine(client) {
         const openedDate = openCampaign.openedAt.slice(0, 10);
         const todayDate = new Date().toISOString().slice(0, 10);
         const heldAtLeastOneDay = openedDate < todayDate;
+        const trailPeriod = openCampaign.trailAnchorPeriod || 50;
+        const trailMA = trailMASeriesFor(trailPeriod);
 
         if (openCampaign.plannedStop && price < openCampaign.plannedStop) {
           // hard stop is a risk-protection exception — allowed to fire the same day
@@ -118,15 +131,12 @@ async function runQuantEngine(client) {
           // the next trading day — a swing setup needs days-to-weeks to play
           // out, and letting it exit for profit the same day it opened was
           // turning this into day-trading.
-        } else if (milestones.target1 && ma50[idx] && price < ma50[idx]) {
-          // trailing exit uses MA50, not MA20 — once the first partial profit
-          // is banked, the remainder is meant to ride the trend for as long
-          // as the structure holds, and MA20 is tight enough to shake you out
-          // of a real trend on a routine pullback. MA50 is the level you
-          // pointed to in the MRVL example: stay in as long as it doesn't
-          // close below it, exit when it does.
+        } else if (milestones.target1 && trailMA[idx] && price < trailMA[idx]) {
+          // trailing exit uses whichever MA this campaign's strategy flagged
+          // as its trail-anchor — once the first partial profit is banked,
+          // the remainder rides the trend for as long as that line holds.
           action = "exit_all";
-          reason = `已止盈过一次后，价格跌破MA50($${ma50[idx].toFixed(2)})，趋势可能结束，清仓剩余`;
+          reason = `已止盈过一次后，价格跌破MA${trailPeriod}($${trailMA[idx].toFixed(2)})，趋势可能结束，清仓剩余`;
         } else if (!milestones.target1 && openCampaign.plannedTarget && price >= openCampaign.plannedTarget) {
           action = "exit_partial";
           reason = `到达第一目标价 $${openCampaign.plannedTarget.toFixed(2)}，减仓一半止盈`;
@@ -189,6 +199,7 @@ async function runQuantEngine(client) {
               plannedStop: setup.stop,
               plannedTarget: setup.target,
               plannedTarget2: setup.target2 || null,
+              trailAnchorPeriod: setup.trailAnchorPeriod || 50,
               // store points by DATE, not raw array index — the daily series
               // window shifts every day, so a raw index captured today won't
               // point at the same bar when re-fetched on a later day.
