@@ -18,7 +18,7 @@ const QUANT_DEFAULT_CAPITAL = 10000;
 // was active when it opened, so win rate can be compared version-to-version
 // even though individual swing trades take days/weeks to resolve and old and
 // new campaigns are inevitably open side by side.
-const STRATEGY_VERSION = "v13-2026-09-13-dynamic-trail-anchor-soft-volume";
+const STRATEGY_VERSION = "v15-2026-09-13-dynamic-daily-ma-stop";
 
 const RISK_PCT_PER_TRADE = 0.01; // kept for reference, no longer used for sizing
 const MAX_POSITION_PCT = 0.25; // kept for reference, no longer used for sizing
@@ -122,26 +122,38 @@ async function runQuantEngine(client) {
         const trailPeriod = openCampaign.trailAnchorPeriod || 50;
         const trailMA = trailMASeriesFor(trailPeriod);
 
-        if (openCampaign.plannedStop && price < openCampaign.plannedStop) {
+        if (openCampaign.dynamicStop) {
+          // this campaign's stop IS the trail-anchor MA, recalculated fresh
+          // every day from day one — not a fixed price set once at entry.
+          // Whether the original breakout was "clean" or just a hug-the-line
+          // reclaim doesn't matter; this is the ongoing test of "is it fake".
+          if (trailMA[idx] && price < trailMA[idx]) {
+            action = "exit_all";
+            reason = `跌破MA${trailPeriod}（动态止损，当前$${trailMA[idx].toFixed(2)}），趋势判定失效`;
+          }
+        } else if (openCampaign.plannedStop && price < openCampaign.plannedStop) {
           // hard stop is a risk-protection exception — allowed to fire the same day
           action = "exit_all";
           reason = `跌破止损位 $${openCampaign.plannedStop.toFixed(2)}`;
-        } else if (!heldAtLeastOneDay) {
+        }
+
+        if (!action && !heldAtLeastOneDay) {
           // profit-taking logic below is intentionally disabled until at least
           // the next trading day — a swing setup needs days-to-weeks to play
           // out, and letting it exit for profit the same day it opened was
           // turning this into day-trading.
-        } else if (milestones.target1 && trailMA[idx] && price < trailMA[idx]) {
+        } else if (!action && !openCampaign.dynamicStop && milestones.target1 && trailMA[idx] && price < trailMA[idx]) {
           // trailing exit uses whichever MA this campaign's strategy flagged
           // as its trail-anchor — once the first partial profit is banked,
           // the remainder rides the trend for as long as that line holds.
+          // (campaigns with dynamicStop already check this from day one above)
           action = "exit_all";
           reason = `已止盈过一次后，价格跌破MA${trailPeriod}($${trailMA[idx].toFixed(2)})，趋势可能结束，清仓剩余`;
-        } else if (!milestones.target1 && openCampaign.plannedTarget && price >= openCampaign.plannedTarget) {
+        } else if (!action && !milestones.target1 && openCampaign.plannedTarget && price >= openCampaign.plannedTarget) {
           action = "exit_partial";
           reason = `到达第一目标价 $${openCampaign.plannedTarget.toFixed(2)}，减仓一半止盈`;
           milestones.target1 = true;
-        } else if (!milestones.target2 && openCampaign.plannedTarget2 && price >= openCampaign.plannedTarget2) {
+        } else if (!action && !milestones.target2 && openCampaign.plannedTarget2 && price >= openCampaign.plannedTarget2) {
           action = "exit_partial";
           reason = `到达第二目标价 $${openCampaign.plannedTarget2.toFixed(2)}，再减仓一半`;
           milestones.target2 = true;
@@ -200,6 +212,7 @@ async function runQuantEngine(client) {
               plannedTarget: setup.target,
               plannedTarget2: setup.target2 || null,
               trailAnchorPeriod: setup.trailAnchorPeriod || 50,
+              dynamicStop: !!setup.dynamicStop,
               // store points by DATE, not raw array index — the daily series
               // window shifts every day, so a raw index captured today won't
               // point at the same bar when re-fetched on a later day.
