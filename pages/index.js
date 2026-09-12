@@ -687,7 +687,7 @@ function StrategyCheatSheet() {
     <div>
       <div className="watchlistHeader"><span>策略速查表</span></div>
       <div className="note" style={{ marginBottom: 10 }}>
-        所有策略的目标价逻辑统一：优先用现价上方最近的未回补缺口当目标1（比数学测量目标更近才采用），第二个未回补缺口或52周最高价当目标2（哪个更近用哪个）。开仓统一固定约$500，触发前还要过两道关：①盈亏比至少1:1.5，不够直接不开仓；②大盘环境（SPY是否站上50日均线）偏弱时，只放行"上升趋势"类策略，暂停"下降趋势反转"类策略。
+        所有策略的目标价逻辑统一：优先用现价上方最近的未回补缺口当目标1（比数学测量目标更近才采用），第二个未回补缺口或52周最高价当目标2（哪个更近用哪个）。开仓统一固定约$1000，触发前还要过两道关：①盈亏比至少1:1.5，不够直接不开仓；②大盘环境（SPY是否站上50日均线）偏弱时，只放行"上升趋势"类策略，暂停"下降趋势反转"类策略。
       </div>
       {STRATEGY_CHEAT_SHEET.map((group) => (
         <div key={group.bucket} style={{ marginBottom: 14 }}>
@@ -701,7 +701,7 @@ function StrategyCheatSheet() {
           ))}
         </div>
       ))}
-      <div className="note">持仓管理（所有策略统一）：到目标1减仓约$500止盈 → 到目标2再减仓约$500 → 已止盈过一次后跌破MA20清剩余 → 任何时候跌破止损立即全部清仓。当天开的新仓，止盈类退出至少要等到下一个交易日才生效，止损随时可触发。</div>
+      <div className="note">持仓管理（所有策略统一）：到目标1减仓一半（约$500）止盈 → 到目标2再减仓剩下的一半 → 已止盈过一次后跌破MA50（趋势跟踪止损，让利润奔跑）清剩余 → 任何时候跌破止损立即全部清仓。当天开的新仓，止盈类退出至少要等到下一个交易日才生效，止损随时可触发。</div>
     </div>
   );
 }
@@ -712,6 +712,8 @@ function BacktestAllPanel({ symbols }) {
   const [perSymbol, setPerSymbol] = useState([]);
   const [error, setError] = useState("");
   const [expandedSymbol, setExpandedSymbol] = useState(null);
+  const [years, setYears] = useState("3");
+  const [strategy, setStrategy] = useState("all");
 
   async function runAll() {
     if (!symbols || symbols.length === 0) { setError("候选池是空的"); return; }
@@ -727,7 +729,7 @@ function BacktestAllPanel({ symbols }) {
       const symbol = symbols[i];
       setProgress({ done: i, total: symbols.length, current: symbol });
       try {
-        const res = await fetch(`/api/backtest?symbol=${encodeURIComponent(symbol)}`);
+        const res = await fetch(`/api/backtest?symbol=${encodeURIComponent(symbol)}&years=${years}&strategy=${encodeURIComponent(strategy)}`);
         const d = await res.json();
         if (d.ok) results.push({ symbol, trades: d.trades, summary: d.summary, byStrategy: d.byStrategy });
         else results.push({ symbol, error: d.error || "回测失败" });
@@ -773,8 +775,21 @@ function BacktestAllPanel({ symbols }) {
   return (
     <div className="section" style={{ borderColor: "var(--gold)" }}>
       <div className="secTitle">一键回测候选池（重点看这个）</div>
-      <div className="note" style={{ marginBottom: 8 }}>把量化候选池里的所有股票，用现在这套策略逻辑，在各自近5年历史数据上跑一遍，一支一支来（不会超时），每测完一支就会更新下面的结果。最后把所有信号汇总算一个总胜率。</div>
-      <button className="wlSmallBtn" onClick={runAll} disabled={loading}>{loading ? "回测中，请稍候..." : "开始回测整个候选池"}</button>
+      <div className="note" style={{ marginBottom: 8 }}>把量化候选池里的所有股票，用现在这套策略逻辑，在各自近{years}年历史数据上跑一遍，一支一支来（不会超时），每测完一支就会更新下面的结果。最后把所有信号汇总算一个总胜率。</div>
+      <div className="txnForm">
+        <select value={years} onChange={(e) => setYears(e.target.value)}>
+          <option value="1">近1年</option>
+          <option value="2">近2年</option>
+          <option value="3">近3年</option>
+          <option value="5">近5年</option>
+        </select>
+        <select value={strategy} onChange={(e) => setStrategy(e.target.value)}>
+          {BACKTEST_STRATEGY_OPTIONS.map((o) => (
+            <option key={o.value} value={o.value}>{o.label}</option>
+          ))}
+        </select>
+        <button className="wlSmallBtn" onClick={runAll} disabled={loading}>{loading ? "回测中，请稍候..." : "开始回测整个候选池"}</button>
+      </div>
       {progress && (
         <div className="note">
           {progress.current ? `正在测试 ${progress.done + 1}/${progress.total}：${progress.current}...` : `已完成 ${progress.done}/${progress.total}`}
@@ -788,7 +803,7 @@ function BacktestAllPanel({ symbols }) {
             <>
               <div className={"decisionBox " + (aggregate.totalPnlDollar >= 0 ? "buy" : "avoid")}>
                 <div className="verdict">总胜率 {fmt(aggregate.winRate, 0)}%（{aggregate.wins}/{aggregate.count}）</div>
-                <div className="reason">假设每支股票各自独立从$10,000起始、固定每笔$500仓位：全部信号合计盈亏 {aggregate.totalPnlDollar >= 0 ? "+" : ""}${fmt(aggregate.totalPnlDollar)}</div>
+                <div className="reason">假设每支股票各自独立从$10,000起始、固定每笔$1000仓位：全部信号合计盈亏 {aggregate.totalPnlDollar >= 0 ? "+" : ""}${fmt(aggregate.totalPnlDollar)}</div>
                 <div className="metrics">
                   <div className="metric"><div className="k">已测股票数</div><div className="v">{perSymbol.length}</div></div>
                   <div className="metric"><div className="k">平均单笔收益</div><div className="v">{fmtPct(aggregate.avgReturn)}</div></div>
@@ -848,8 +863,21 @@ function BacktestAllPanel({ symbols }) {
   );
 }
 
+const BACKTEST_STRATEGY_OPTIONS = [
+  { value: "all", label: "全部策略" },
+  { value: "VCP波动收敛突破", label: "VCP波动收敛突破" },
+  { value: "长期三角收敛突破", label: "长期三角收敛突破" },
+  { value: "杯柄形态突破", label: "杯柄形态突破" },
+  { value: "缩量回踩买点", label: "缩量回踩买点" },
+  { value: "双底反转", label: "双底反转" },
+  { value: "弹簧结构反转", label: "弹簧结构反转" },
+  { value: "底部反转六问清单", label: "底部反转六问清单" },
+];
+
 function BacktestPanel({ currentSymbol }) {
   const [symbol, setSymbol] = useState(currentSymbol || "");
+  const [years, setYears] = useState("5");
+  const [strategy, setStrategy] = useState("all");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
@@ -860,7 +888,7 @@ function BacktestPanel({ currentSymbol }) {
     setError("");
     setResult(null);
     try {
-      const res = await fetch(`/api/backtest?symbol=${encodeURIComponent(symbol)}`);
+      const res = await fetch(`/api/backtest?symbol=${encodeURIComponent(symbol)}&years=${years}&strategy=${encodeURIComponent(strategy)}`);
       const d = await res.json();
       if (d.ok) setResult(d);
       else setError(d.error || "回测失败");
@@ -873,9 +901,20 @@ function BacktestPanel({ currentSymbol }) {
   return (
     <div className="section">
       <div className="secTitle">历史回测</div>
-      <div className="note" style={{ marginBottom: 8 }}>在这支股票近5年的历史数据上重放一遍现在的策略逻辑（跟自动扫描用的是同一套判断），看过去触发过几次信号、胜率多少。每笔模拟交易在碰到止损/目标1/持仓超过{60}个交易日三者之一时结束，不模拟分批止盈，只看"最终是赚是亏"，图的是干净可比的胜率数字。</div>
+      <div className="note" style={{ marginBottom: 8 }}>在这支股票近{years}年的历史数据上重放一遍现在的策略逻辑（跟自动扫描用的是同一套判断），看过去触发过几次信号、胜率多少。每笔模拟交易在碰到止损/目标1/持仓超过{60}个交易日三者之一时结束，不模拟分批止盈，只看"最终是赚是亏"，图的是干净可比的胜率数字。</div>
       <div className="txnForm">
         <input placeholder="股票代码，如 AAPL" value={symbol} onChange={(e) => setSymbol(e.target.value.toUpperCase())} />
+        <select value={years} onChange={(e) => setYears(e.target.value)}>
+          <option value="1">近1年</option>
+          <option value="2">近2年</option>
+          <option value="3">近3年</option>
+          <option value="5">近5年</option>
+        </select>
+        <select value={strategy} onChange={(e) => setStrategy(e.target.value)}>
+          {BACKTEST_STRATEGY_OPTIONS.map((o) => (
+            <option key={o.value} value={o.value}>{o.label}</option>
+          ))}
+        </select>
         <button className="wlSmallBtn" onClick={runBacktest} disabled={loading}>{loading ? "回测中..." : "开始回测"}</button>
       </div>
       {error && <div className="note" style={{ color: "var(--down)" }}>{error}</div>}
@@ -886,7 +925,7 @@ function BacktestPanel({ currentSymbol }) {
           ) : (
             <>
               <div className={"decisionBox " + (result.summary.totalPnlDollar >= 0 ? "buy" : "avoid")}>
-                <div className="verdict">假设$10,000起始，固定每笔$500仓位：${fmt(result.summary.endingCapital)}（{result.summary.totalPnlDollar >= 0 ? "+" : ""}${fmt(result.summary.totalPnlDollar)}）</div>
+                <div className="verdict">假设$10,000起始，固定每笔$1000仓位：${fmt(result.summary.endingCapital)}（{result.summary.totalPnlDollar >= 0 ? "+" : ""}${fmt(result.summary.totalPnlDollar)}）</div>
               </div>
               <div className="twoCol">
                 <div>
@@ -991,7 +1030,7 @@ function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital,
         <button className="wlSmallBtn" style={{ marginTop: 10, marginLeft: 8 }} onClick={onRefresh}>刷新</button>
         <button className="wlSmallBtn" style={{ marginTop: 10, marginLeft: 8, color: "var(--down)", borderColor: "var(--down)" }} onClick={onReset}>清空重置账户</button>
         {quantStatus && <div className="note">{quantStatus}</div>}
-        <div className="note">初始模拟资金 $10,000（可调整），策略引擎固定按每笔$500开仓/加仓/减仓，用真实延迟行情跑，不是真钱。当天开的仓，止盈类逻辑至少要等到下一个交易日才会生效（止损例外，随时可能触发）。</div>
+        <div className="note">初始模拟资金 $10,000（可调整），策略引擎固定按每笔$1000开仓，到目标价减半仓（约$500），用真实延迟行情跑，不是真钱。当天开的仓，止盈类逻辑至少要等到下一个交易日才会生效（止损例外，随时可能触发）。</div>
       </div>
 
       {Object.keys(versionStats).length > 0 && (
@@ -1204,6 +1243,11 @@ export default function Home() {
   }
 
   useEffect(() => { loadQuant(); }, []);
+  //手机和电脑各自的浏览器只在打开页面那一刻拉取一次数据，之后各自缓存在本地
+  // state 里——如果两边都开着页面，其中一边成交/平仓后，另一边不会自动感知，
+  // 这就是"手机已平仓，电脑还没显示"的原因。每次切换进"模拟量化"tab时重新拉
+  // 一次最新数据，缓解这个问题（不是bug，是刷新时机的问题）。
+  useEffect(() => { if (mainTab === "quant") loadQuant(); }, [mainTab]);
 
   const [positions, setPositions] = useState({});
   const [txnForm, setTxnForm] = useState({ type: "buy", price: "", shares: "", date: new Date().toISOString().slice(0, 10) });
