@@ -4,7 +4,7 @@ const { computeQuantStrategies } = require("../../lib/analyze");
 export const config = { maxDuration: 60 };
 
 const MAX_HOLD_DAYS = 60; // if neither target nor stop is hit within this many trading days, close the simulated trade at whatever the price is then (counted as a win/loss by sign, tagged "timeout")
-const ENTRY_SIZE_USD = 500; // same fixed position size as the live quant engine, so backtest $ figures are directly comparable
+const ENTRY_SIZE_USD = 1000; // matches the live quant engine's $1000 entry size, so backtest $ figures stay directly comparable
 const STARTING_CAPITAL = 10000;
 
 // Simplified backtest: replays the exact same entry detector used live
@@ -13,13 +13,14 @@ const STARTING_CAPITAL = 10000;
 // rather than trying to replicate the live partial-exit/trailing-stop
 // machinery. This trades some realism for a clean, unambiguous win/loss
 // count, which is what "what's my win rate" actually needs.
-function backtestSymbol(dates, o, c, h, l, v) {
+function backtestSymbol(dates, o, c, h, l, v, strategyFilter) {
   const n = c.length;
   if (n < 260) return null;
   const trades = [];
   let idx = 220; // needs enough history for the longest-lookback strategy (长期三角收敛突破)
   while (idx < n - 1) {
-    const setups = computeQuantStrategies(dates, o, c, h, l, v, idx);
+    let setups = computeQuantStrategies(dates, o, c, h, l, v, idx);
+    if (strategyFilter) setups = setups.filter((s) => s.strategy === strategyFilter);
     if (setups.length) {
       const s = setups[0];
       const entryPrice = c[idx];
@@ -61,14 +62,17 @@ function backtestSymbol(dates, o, c, h, l, v) {
 export default async function handler(req, res) {
   const symbol = (req.query.symbol || "").toString().trim().toUpperCase();
   if (!symbol) return res.status(400).json({ error: "请提供股票代码，例如 ?symbol=AAPL" });
+  const yearsParam = ["1", "2", "3", "5"].includes((req.query.years || "").toString()) ? req.query.years.toString() : "5";
+  const range = yearsParam + "y";
+  const strategyFilter = req.query.strategy && req.query.strategy !== "all" ? req.query.strategy.toString() : null;
 
   try {
-    const dailyResult = await fetchYahoo(symbol, "5y", "1d");
+    const dailyResult = await fetchYahoo(symbol, range, "1d");
     const s = toSeries(dailyResult);
     if (!s.close || s.close.length < 260) {
       return res.status(200).json({ ok: false, error: "历史数据不足（需要至少1年以上），无法回测" });
     }
-    const trades = backtestSymbol(s.dates, s.open, s.close, s.high, s.low, s.volume);
+    const trades = backtestSymbol(s.dates, s.open, s.close, s.high, s.low, s.volume, strategyFilter);
     if (!trades || trades.length === 0) {
       return res.status(200).json({ ok: true, symbol, trades: [], summary: { count: 0 } });
     }
