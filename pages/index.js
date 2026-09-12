@@ -666,7 +666,7 @@ const STRATEGY_CHEAT_SHEET = [
   {
     bucket: "当前启用（A-E 体系）· 正在按顺序逐个验证",
     strategies: [
-      { name: "均线止跌反转 A1（破MA50看MA20）/ A2（破MA200看MA50）", trigger: "结构：近40日至少55%时间在该均线附近/下方（挣扎/筑底）；触发：最近5天内曾跌破该均线，现在收盘站稳该均线上方1%以上；成交量不再是硬性门槛，只要求不低于均量的70%（避免假突破的真正验证是后续价格站不站得住，不是当天量能好不好看）。同时检查MA50和MA200两条线，哪条先给出信号就用哪条", stop: "反转前的筑底低点，或该均线下方5%，取更紧的。持仓后：破MA50入场的用MA20做移动止损基准，破MA200入场的用MA50做基准——入场均线和止损均线永远差一档" },
+      { name: "均线止跌反转 A1（破MA50看MA20）/ A2（破MA200看MA50）", trigger: "结构：近60日内（不含最近10天）价格曾贴近或跌破过该均线——排除已经稳稳站上很久的股票，不要求跌破的时间点或比例；触发：现价站上该均线即可，贴着均线走、反复穿越都算，不要求单日跳空清晰突破；成交量只要求不明显低于均量（≥0.6x），不再是硬性1.2倍门槛", stop: "止损不是开仓时定死的一个价位，而是每天用当前的移动均线值判断——破MA50入场的，只要没跌破当天的MA20就一直持有，破MA200入场的看MA50，跌破当天收盘价即离场。这就是验证\"是不是假突破\"的方式：用后续走势说话，不是入场那一刻的严格条件" },
       { name: "VCP波动收敛突破（B）", trigger: "结构：60-180天内任一窗口，连续2-3次回撤幅度递减，最后一次回撤≤15%；成交量：近3日缩量至50日均量65%以下；触发：放量(≥1.1-1.5x)突破拐点；综合匹配度≥65分", stop: "最后一次回撤低点/拐点下方2.5%，取更紧的" },
       { name: "平台整理均线多头突破（C）", trigger: "结构：近60日形成振幅<60%的平台整理；触发：MA10/MA20/MA50目前多头排列，且这个排列是近15天内新形成的（不是盘整了几个月的老排列），突破平台上沿。成交量不再是硬性1.3x门槛，只要求不低于均量的70%", stop: "平台下沿或MA50，取更紧的。持仓后：平台贴着MA200的用MA50做移动止损基准，贴着MA50的用MA20做基准" },
       { name: "杯柄形态突破（D）", trigger: "经典杯柄形态，柄部窄幅缩量整理后突破柄部高点", stop: "柄部低点下方" },
@@ -1108,7 +1108,7 @@ function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital,
                 </summary>
                 <div className="note">开仓：{fmtDateTime(c.openedAt)}{c.closedAt ? ` · 平仓：${fmtDateTime(c.closedAt)}` : ""}</div>
                 <button className="wlSmallBtn" style={{ color: "var(--down)", borderColor: "var(--down)", marginBottom: 8 }} onClick={() => onDeleteCampaign(c.id, c.symbol)}>删除这笔记录</button>
-                <div className="note">买入价 ${fmt(entryExec ? entryExec.price : null)} · 计划止损 ${fmt(c.plannedStop)} · 目标1 ${fmt(c.plannedTarget)}{c.plannedTarget2 ? ` · 目标2 ${fmt(c.plannedTarget2)}` : ""}{c.rewardRiskRatio ? ` · 盈亏比 1:${c.rewardRiskRatio}` : ""}</div>
+                <div className="note">买入价 ${fmt(entryExec ? entryExec.price : null)} · {c.dynamicStop ? `止损：跌破MA${c.trailAnchorPeriod}（动态，开仓时约$${fmt(c.plannedStop)}）` : `计划止损 $${fmt(c.plannedStop)}`} · 目标1 ${fmt(c.plannedTarget)}{c.plannedTarget2 ? ` · 目标2 ${fmt(c.plannedTarget2)}` : ""}{c.rewardRiskRatio ? ` · 盈亏比 1:${c.rewardRiskRatio}` : ""}</div>
                 {c.marketRegimeAtEntry && <div className="note">开仓时大盘环境：{c.marketRegimeAtEntry === "healthy" ? "健康（SPY站上50日均线）" : c.marketRegimeAtEntry === "weak" ? "偏弱（SPY跌破50日均线，仅放行趋势型策略）" : "未知"}</div>}
                 {entryExec && entryExec.reason && <div className="note">开仓依据：{entryExec.reason}</div>}
                 {c.executions.map((e) => (
