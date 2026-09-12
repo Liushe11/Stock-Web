@@ -18,11 +18,11 @@ const QUANT_DEFAULT_CAPITAL = 10000;
 // was active when it opened, so win rate can be compared version-to-version
 // even though individual swing trades take days/weeks to resolve and old and
 // new campaigns are inevitably open side by side.
-const STRATEGY_VERSION = "v8-2026-09-10-rr-gate-market-regime";
+const STRATEGY_VERSION = "v9-2026-09-13-1000entry-ma50trail-gap-rr-fix";
 
 const RISK_PCT_PER_TRADE = 0.01; // kept for reference, no longer used for sizing
 const MAX_POSITION_PCT = 0.25; // kept for reference, no longer used for sizing
-const ENTRY_SIZE_USD = 500; // fixed dollar size per entry/add-on/partial-exit — simple and consistent, per your instruction
+const ENTRY_SIZE_USD = 1000; // fixed dollar size per entry — a $1000 entry means a half-position exit lands at ~$500, which is the cleaner mental model you wanted (was $500 entry / $500 "half" exit, which was really a full exit in disguise)
 const MIN_HOLD_DAYS_FOR_PROFIT_EXIT = 1; // profit-taking (target / +20% / MA20 trail) can't fire the same calendar day a position was opened — only the hard stop can act same-day. This is what keeps this a swing system instead of turning into day-trading.
 
 // simulated orders are market orders, and market orders only fill during
@@ -90,6 +90,7 @@ async function runQuantEngine(client) {
       const idx = c.length - 1;
       const price = c[idx];
       const ma20 = sma(c, 20);
+      const ma50 = sma(c, 50);
 
       const openCampaign = campaigns.find((camp) => camp.symbol === symbol && camp.status === "open");
       if (openCampaign) {
@@ -117,22 +118,33 @@ async function runQuantEngine(client) {
           // the next trading day — a swing setup needs days-to-weeks to play
           // out, and letting it exit for profit the same day it opened was
           // turning this into day-trading.
-        } else if (milestones.target1 && ma20[idx] && price < ma20[idx]) {
+        } else if (milestones.target1 && ma50[idx] && price < ma50[idx]) {
+          // trailing exit uses MA50, not MA20 — once the first partial profit
+          // is banked, the remainder is meant to ride the trend for as long
+          // as the structure holds, and MA20 is tight enough to shake you out
+          // of a real trend on a routine pullback. MA50 is the level you
+          // pointed to in the MRVL example: stay in as long as it doesn't
+          // close below it, exit when it does.
           action = "exit_all";
-          reason = `已止盈过一次后，价格跌破MA20($${ma20[idx].toFixed(2)})，清仓剩余`;
+          reason = `已止盈过一次后，价格跌破MA50($${ma50[idx].toFixed(2)})，趋势可能结束，清仓剩余`;
         } else if (!milestones.target1 && openCampaign.plannedTarget && price >= openCampaign.plannedTarget) {
           action = "exit_partial";
-          reason = `到达第一目标价 $${openCampaign.plannedTarget.toFixed(2)}，减仓约$${ENTRY_SIZE_USD}止盈`;
+          reason = `到达第一目标价 $${openCampaign.plannedTarget.toFixed(2)}，减仓一半止盈`;
           milestones.target1 = true;
         } else if (!milestones.target2 && openCampaign.plannedTarget2 && price >= openCampaign.plannedTarget2) {
           action = "exit_partial";
-          reason = `到达第二目标价 $${openCampaign.plannedTarget2.toFixed(2)}，再减仓约$${ENTRY_SIZE_USD}`;
+          reason = `到达第二目标价 $${openCampaign.plannedTarget2.toFixed(2)}，再减仓一半`;
           milestones.target2 = true;
         }
 
         if (action) {
-          const sellQty =
-            action === "exit_all" ? sharesHeld : Math.max(1, Math.min(sharesHeld, Math.floor(ENTRY_SIZE_USD / price)));
+          // partial exits are a FRACTION of the current position (half),
+          // not another flat $500 — since entries are themselves sized at
+          // ~$500, a dollar-based partial exit was accidentally selling the
+          // ENTIRE position (500/price ≈ the original share count), which is
+          // exactly the bug that turned "sell half, let half ride" into a
+          // full exit at the first target.
+          const sellQty = action === "exit_all" ? sharesHeld : Math.max(1, Math.floor(sharesHeld / 2));
           const exec = {
             id: Date.now() + "-" + Math.random().toString(36).slice(2, 6),
             type: "exit",
