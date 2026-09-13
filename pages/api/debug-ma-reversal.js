@@ -1,5 +1,5 @@
 const { fetchYahoo, toSeries } = require("../../lib/fetchYahoo");
-const { sma } = require("../../lib/analyze");
+const { sma, computeQuantStrategies } = require("../../lib/analyze");
 
 // 诊断专用接口——不改变任何交易逻辑，只是把 computeMAReversalBreakoutAt 内部
 // 每一步的真实中间值摊开给你看，回答"这天到底为什么没触发/触发了"这类问题，
@@ -10,6 +10,13 @@ const { sma } = require("../../lib/analyze");
 // date: 你想查看的日期（YYYY-MM-DD），默认取窗口正中间
 // before/after: 这个日期前后各显示多少个交易日，默认前10后5
 // years: 拉取多少年历史数据用于计算均线，默认3年（够算MA200，一般不用改）
+//
+// v2更新：加了 engineOutput 字段——这是直接调用 computeQuantStrategies（回测
+// 和实盘用的同一个函数）拿到的真实结果，不是重新照抄一遍逻辑猜的。如果
+// MA50/MA200 字段显示"触发"，但 engineOutput 里没有均线反转的条目，说明
+// 问题不在触发条件本身，而在 computeQuantStrategies 内部（比如被其他策略
+// 顶掉、或者最终过滤门槛没过）；如果连 engineOutput 都有但回测记录里还是没有，
+// 那问题就在 backtest.js 的持仓状态管理那一层，不是信号计算这一层。
 export default async function handler(req, res) {
   try {
     const symbol = (req.query.symbol || "").toString().trim().toUpperCase();
@@ -21,7 +28,7 @@ export default async function handler(req, res) {
 
     const dailyResult = await fetchYahoo(symbol, years + "y", "1d");
     const s = toSeries(dailyResult);
-    const { dates, open: o, close: c, volume: v } = s;
+    const { dates, open: o, high: h, low: l, close: c, volume: v } = s;
     if (!c || c.length < 60) return res.status(200).json({ ok: false, error: "历史数据不足" });
 
     const dayStrs = dates.map((d) => d.slice(0, 10));
@@ -87,6 +94,26 @@ export default async function handler(req, res) {
         };
       });
 
+      // 直接调用回测/实盘真正在用的那个函数，不是重新写一遍逻辑去猜——
+      // 这样能排除"我复述的逻辑和真实代码不一致"这种可能性
+      let engineOutput = null;
+      try {
+        const engineResults = computeQuantStrategies(dates, o, c, h, l, v, idx);
+        engineOutput = engineResults.map((r) => ({
+          策略: r.strategy,
+          买入价: round2(r.buy),
+          止损: round2(r.stop),
+          目标1: round2(r.target),
+          skipRRGate: !!r.skipRRGate,
+          止损情况: r.stopCase || null,
+          止损锚点周期: r.trailAnchorPeriod || null,
+          多重确认: r.confluenceWith && r.confluenceWith.length ? r.confluenceWith : null,
+        }));
+      } catch (engineErr) {
+        engineOutput = { 报错: engineErr.message || String(engineErr) };
+      }
+      row.engineOutput = engineOutput;
+
       rows.push(row);
     }
 
@@ -94,7 +121,7 @@ export default async function handler(req, res) {
       ok: true,
       symbol,
       centerDate: dayStrs[centerIdx],
-      note: "MA50/MA200每个字段里的'触发'为true表示这天computeMAReversalBreakoutAt会真的返回一个信号；false并附带'原因'说明具体是哪个条件没过。",
+      note: "MA50/MA200每个字段里的'触发'为true表示单独看这条均线的条件成立；engineOutput是直接调用computeQuantStrategies（回测和实盘真正用的函数）拿到的结果——这个数组里有没有'均线反转上穿'的条目，才是backtest.js当天会不会尝试开仓的真实依据。",
       rows,
     });
   } catch (err) {
