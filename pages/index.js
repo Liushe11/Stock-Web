@@ -671,6 +671,7 @@ const STRATEGY_CHEAT_SHEET = [
       { name: "平台整理均线多头突破（C）", trigger: "结构：近60日形成振幅<60%的平台整理；触发：MA10/MA20/MA50目前多头排列，且这个排列是近15天内新形成的（不是盘整了几个月的老排列），突破平台上沿。成交量不再是硬性1.3x门槛，只要求不低于均量的70%", stop: "平台下沿或MA50，取更紧的。持仓后：平台贴着MA200的用MA50做移动止损基准，贴着MA50的用MA20做基准" },
       { name: "杯柄形态突破（D）", trigger: "经典杯柄形态，柄部窄幅缩量整理后突破柄部高点", stop: "柄部低点下方" },
       { name: "W底反转（E）", trigger: "下跌后形成两次探底（第二次可以持平、略低、或明显更高——之前误要求两次探底价格必须几乎相等±5%，排除了大量真实的双底，这次改成允许第二个底在第一个底的94%-115%区间内），第二次未创新低（结构反转），放量突破中间颈线", stop: "W底最低点下方" },
+      { name: "圆弧底反转（F）", trigger: "跟W底分开统计——不要求两次探底，一个明显的底部低点+之后一段打底/缓慢爬升（打底期间不能明显跌破这个底）即可；颈线=打底期间出现过的最高压力位（不局限于'两底之间'，因为圆弧底本来就没有第二个底），放量突破颈线触发", stop: "底部低点下方" },
       { name: "底部反转六问清单", trigger: "Wyckoff六问：不再创新低/抛压衰竭/HH-HL结构/压力测试偏强/突破站稳，至少4/5项通过+确认突破 —— 逻辑还在验证中，先保留观察", stop: "近期低点下方" },
     ],
   },
@@ -873,6 +874,7 @@ const BACKTEST_STRATEGY_OPTIONS = [
   { value: "平台整理均线多头突破", label: "平台整理均线多头突破 C" },
   { value: "杯柄形态突破", label: "杯柄形态突破 D" },
   { value: "W底反转", label: "W底反转 E" },
+  { value: "圆弧底反转", label: "圆弧底反转 F" },
   { value: "底部反转六问清单", label: "底部反转六问清单" },
 ];
 
@@ -1878,11 +1880,13 @@ export default function Home() {
                           className={"signalCard clickable" + (p.confirmed ? " buy" : " warn") + ((selectedPatternType || buyList[0].type) === p.type ? " selected" : "")}
                           onClick={() => setSelectedPatternType(p.type)}
                         >
-                          <div className="signalName">{p.type}{p.confirmed ? " · 已确认（放量突破）" : " · 临近触发"}</div>
+                          <div className="signalName">{p.type}{p.confirmed ? " · 已确认（放量突破）" : " · 临近触发"}{p.meetsRR === false && " · ⚠仅供参考"}</div>
                           <div className="signalRow"><span>买入价</span><span>${fmt(p.buy)}</span></div>
                           <div className="signalRow"><span>止损价</span><span>${fmt(p.stop)}</span></div>
                           <div className="signalRow"><span>目标价</span><span>${fmt(p.target)}</span></div>
                           <div className="signalRow"><span>风险</span><span>{fmt(p.risk)}%</span></div>
+                          {p.rrRatio != null && <div className="signalRow"><span>盈亏比</span><span>1:{p.rrRatio}</span></div>}
+                          {p.meetsRR === false && <div className="note" style={{ color: "var(--down)" }}>⚠盈亏比不足1:1.5，仅供参考，量化引擎不会据此自动开仓</div>}
                           <div className="note">{p.reason} 若价格跌破 ${fmt(p.stop)}，形态视为失效，应离场观望。</div>
                         </div>
                       ))}
