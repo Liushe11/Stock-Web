@@ -18,7 +18,7 @@ const QUANT_DEFAULT_CAPITAL = 10000;
 // was active when it opened, so win rate can be compared version-to-version
 // even though individual swing trades take days/weeks to resolve and old and
 // new campaigns are inevitably open side by side.
-const STRATEGY_VERSION = "v23-2026-09-13-fix-skipRRGate-min-stop-distance-bug";
+const STRATEGY_VERSION = "v24-2026-09-13-add-rounding-bottom-strategy";
 
 const RISK_PCT_PER_TRADE = 0.01; // kept for reference, no longer used for sizing
 const MAX_POSITION_PCT = 0.25; // kept for reference, no longer used for sizing
