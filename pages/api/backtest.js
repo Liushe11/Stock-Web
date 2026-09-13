@@ -1,5 +1,5 @@
 const { fetchYahoo, toSeries } = require("../../lib/fetchYahoo");
-const { computeQuantStrategies } = require("../../lib/analyze");
+const { computeQuantStrategies, sma } = require("../../lib/analyze");
 
 export const config = { maxDuration: 60 };
 
@@ -13,10 +13,20 @@ const STARTING_CAPITAL = 10000;
 // rather than trying to replicate the live partial-exit/trailing-stop
 // machinery. This trades some realism for a clean, unambiguous win/loss
 // count, which is what "what's my win rate" actually needs.
+//
+// EXCEPTION: strategies flagged noTarget (均线反转上穿 A1/A2) don't have a
+// target at all — comparing c[j] >= s.target with a null target would
+// silently coerce to c[j] >= 0 and "win" on the very next bar. For these,
+// simulate the real exit rule instead: recompute the actual anchor MA
+// (s.trailAnchorPeriod) for each future day and exit the day price closes
+// below THAT day's MA value — not a value frozen at entry. This still
+// doesn't replicate live's day-1-vs-later dynamicStop nuance, but it's a much
+// closer approximation than "no target = instant win" would have been.
 function backtestSymbol(dates, o, c, h, l, v, strategyFilter) {
   const n = c.length;
   if (n < 260) return null;
   const trades = [];
+  const maCache = { 20: sma(c, 20), 50: sma(c, 50), 200: sma(c, 200) };
   let idx = 220; // needs enough history for the longest-lookback strategy (长期三角收敛突破)
   while (idx < n - 1) {
     let setups = computeQuantStrategies(dates, o, c, h, l, v, idx);
@@ -26,9 +36,15 @@ function backtestSymbol(dates, o, c, h, l, v, strategyFilter) {
       const entryPrice = c[idx];
       let exitIdx = null, exitPrice = null, exitReason = null;
       const scanEnd = Math.min(n, idx + 1 + MAX_HOLD_DAYS);
+      const trailSeries = s.noTarget && maCache[s.trailAnchorPeriod] ? maCache[s.trailAnchorPeriod] : null;
       for (let j = idx + 1; j < scanEnd; j++) {
-        if (c[j] < s.stop) { exitIdx = j; exitPrice = c[j]; exitReason = "止损"; break; }
-        if (c[j] >= s.target) { exitIdx = j; exitPrice = c[j]; exitReason = "目标1"; break; }
+        if (trailSeries) {
+          // 无目标价的纯趋势跟随策略：止损用当天(j)的锚点均线实际值判断，不是入场那天冻结的价位
+          if (trailSeries[j] !== null && c[j] < trailSeries[j]) { exitIdx = j; exitPrice = c[j]; exitReason = `跌破MA${s.trailAnchorPeriod}`; break; }
+        } else {
+          if (c[j] < s.stop) { exitIdx = j; exitPrice = c[j]; exitReason = "止损"; break; }
+          if (c[j] >= s.target) { exitIdx = j; exitPrice = c[j]; exitReason = "目标1"; break; }
+        }
       }
       if (exitIdx === null) {
         exitIdx = Math.min(n - 1, idx + MAX_HOLD_DAYS);
