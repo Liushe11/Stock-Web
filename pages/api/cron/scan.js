@@ -1,6 +1,6 @@
 const { getClient } = require("../../../lib/store");
 const { fetchYahoo, toSeries } = require("../../../lib/fetchYahoo");
-const { analyzeStock, sma, computeQuantStrategies } = require("../../../lib/analyze");
+const { analyzeStock, sma, computeQuantStrategies, isSevereBreakdownBar } = require("../../../lib/analyze");
 
 export const config = { maxDuration: 60 };
 
@@ -18,7 +18,7 @@ const QUANT_DEFAULT_CAPITAL = 10000;
 // was active when it opened, so win rate can be compared version-to-version
 // even though individual swing trades take days/weeks to resolve and old and
 // new campaigns are inevitably open side by side.
-const STRATEGY_VERSION = "v19-2026-09-13-ma-reversal-no-volume-filter";
+const STRATEGY_VERSION = "v20-2026-09-13-stop-confirm-plus-severe-exception-and-20pct-target1";
 
 const RISK_PCT_PER_TRADE = 0.01; // kept for reference, no longer used for sizing
 const MAX_POSITION_PCT = 0.25; // kept for reference, no longer used for sizing
@@ -43,6 +43,30 @@ function isMarketOpenNowET() {
   if (weekday === "Sat" || weekday === "Sun") return false;
   const minutesSinceMidnight = hour * 60 + minute;
   return minutesSinceMidnight >= 9 * 60 + 30 && minutesSinceMidnight < 16 * 60;
+}
+
+// ---------- MA跌破止损：跌破当天先别急着卖，等第二天确认（除非严重走坏）----------
+// 之前跌破锚点均线的当天立刻清仓，容易被单日插针骗出局。现在改成：
+//   第一天跌破 -> 不动作，只在campaign上标记"待确认"（pendingStop），继续持有
+//   第二天还在跌破线下方 -> 确认，清仓
+//   任何一天价格收回到线上方 -> 解除标记，警报解除
+//   例外：跌破当天如果是放量大阴线（isSevereBreakdownBar），说明趋势可能已经
+//     彻底破坏，不等确认，当天直接清仓
+// 这个规则同时用于两处：①均线反转上穿从开仓第一天就在盯的动态止损，
+// ②任何策略止盈过一次之后，剩余仓位跟随均线的移动止损。
+function evaluateMAStop(openCampaign, trailPeriod, trailLevel, price, todayBar, avgVol20) {
+  if (trailLevel === null || trailLevel === undefined || price >= trailLevel) {
+    return { breached: false };
+  }
+  const severe = isSevereBreakdownBar(todayBar.open, todayBar.close, todayBar.volume, avgVol20);
+  if (severe) {
+    return { breached: true, exitNow: true, reason: `跌破MA${trailPeriod}（$${trailLevel.toFixed(2)}）当天是放量大阴线，判定严重走坏，不等确认直接止损` };
+  }
+  const alreadyPending = openCampaign.pendingStop && openCampaign.pendingStop.period === trailPeriod;
+  if (alreadyPending) {
+    return { breached: true, exitNow: true, reason: `连续两个交易日收盘跌破MA${trailPeriod}（当前$${trailLevel.toFixed(2)}），确认离场` };
+  }
+  return { breached: true, exitNow: false, pendingLevel: trailLevel };
 }
 
 async function runQuantEngine(client) {
@@ -121,15 +145,24 @@ async function runQuantEngine(client) {
         const heldAtLeastOneDay = openedDate < todayDate;
         const trailPeriod = openCampaign.trailAnchorPeriod || 50;
         const trailMA = trailMASeriesFor(trailPeriod);
+        const todayBar = { open: o[idx], close: price, volume: v[idx] };
+        const avgVolWindow = v.slice(Math.max(0, idx - 19), idx + 1);
+        const avgVol20 = avgVolWindow.reduce((a, b) => a + b, 0) / avgVolWindow.length;
+        let pendingStopThisRun = null; // whatever this ends up as gets persisted below — null means "no warning flag right now" (either never breached, or breach resolved/confirmed)
 
         if (openCampaign.dynamicStop) {
           // this campaign's stop IS the trail-anchor MA, recalculated fresh
           // every day from day one — not a fixed price set once at entry.
           // Whether the original breakout was "clean" or just a hug-the-line
           // reclaim doesn't matter; this is the ongoing test of "is it fake".
-          if (trailMA[idx] && price < trailMA[idx]) {
-            action = "exit_all";
-            reason = `跌破MA${trailPeriod}（动态止损，当前$${trailMA[idx].toFixed(2)}），趋势判定失效`;
+          const evalR = evaluateMAStop(openCampaign, trailPeriod, trailMA[idx], price, todayBar, avgVol20);
+          if (evalR.breached) {
+            if (evalR.exitNow) {
+              action = "exit_all";
+              reason = evalR.reason;
+            } else {
+              pendingStopThisRun = { period: trailPeriod, level: evalR.pendingLevel, flaggedAt: new Date().toISOString() };
+            }
           }
         } else if (openCampaign.plannedStop && price < openCampaign.plannedStop) {
           // hard stop is a risk-protection exception — allowed to fire the same day
@@ -142,14 +175,23 @@ async function runQuantEngine(client) {
           // the next trading day — a swing setup needs days-to-weeks to play
           // out, and letting it exit for profit the same day it opened was
           // turning this into day-trading.
-        } else if (!action && !openCampaign.dynamicStop && milestones.target1 && trailMA[idx] && price < trailMA[idx]) {
+        } else if (!action && !openCampaign.dynamicStop && milestones.target1 && trailMA[idx]) {
           // trailing exit uses whichever MA this campaign's strategy flagged
           // as its trail-anchor — once the first partial profit is banked,
           // the remainder rides the trend for as long as that line holds.
           // (campaigns with dynamicStop already check this from day one above)
-          action = "exit_all";
-          reason = `已止盈过一次后，价格跌破MA${trailPeriod}($${trailMA[idx].toFixed(2)})，趋势可能结束，清仓剩余`;
-        } else if (!action && !milestones.target1 && openCampaign.plannedTarget && price >= openCampaign.plannedTarget) {
+          const evalR = evaluateMAStop(openCampaign, trailPeriod, trailMA[idx], price, todayBar, avgVol20);
+          if (evalR.breached) {
+            if (evalR.exitNow) {
+              action = "exit_all";
+              reason = `已止盈过一次后，${evalR.reason}，清仓剩余`;
+            } else {
+              pendingStopThisRun = { period: trailPeriod, level: evalR.pendingLevel, flaggedAt: new Date().toISOString() };
+            }
+          }
+        }
+
+        if (!action && !milestones.target1 && openCampaign.plannedTarget && price >= openCampaign.plannedTarget) {
           action = "exit_partial";
           reason = `到达第一目标价 $${openCampaign.plannedTarget.toFixed(2)}，减仓一半止盈`;
           milestones.target1 = true;
@@ -158,6 +200,11 @@ async function runQuantEngine(client) {
           reason = `到达第二目标价 $${openCampaign.plannedTarget2.toFixed(2)}，再减仓一半`;
           milestones.target2 = true;
         }
+
+        // 不管今天有没有动作，都要把"跌破止损待确认"这个标记更新到campaign上，
+        // 供明天这次扫描读取——pendingStopThisRun为null就是"解除警报"（价格
+        // 收回到线上方了，或者已经因为确认/严重走坏平仓了，无所谓了）。
+        openCampaign.pendingStop = pendingStopThisRun;
 
         if (action) {
           // partial exits are a FRACTION of the current position (half),
@@ -213,6 +260,7 @@ async function runQuantEngine(client) {
               plannedTarget2: setup.target2 || null,
               trailAnchorPeriod: setup.trailAnchorPeriod || 50,
               dynamicStop: !!setup.dynamicStop,
+              pendingStop: null,
               // store points by DATE, not raw array index — the daily series
               // window shifts every day, so a raw index captured today won't
               // point at the same bar when re-fetched on a later day.
