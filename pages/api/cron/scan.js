@@ -18,7 +18,7 @@ const QUANT_DEFAULT_CAPITAL = 10000;
 // was active when it opened, so win rate can be compared version-to-version
 // even though individual swing trades take days/weeks to resolve and old and
 // new campaigns are inevitably open side by side.
-const STRATEGY_VERSION = "v20-2026-09-13-stop-confirm-plus-severe-exception-and-20pct-target1";
+const STRATEGY_VERSION = "v22-2026-09-13-multi-confirmation-flagging";
 
 const RISK_PCT_PER_TRADE = 0.01; // kept for reference, no longer used for sizing
 const MAX_POSITION_PCT = 0.25; // kept for reference, no longer used for sizing
@@ -127,8 +127,8 @@ async function runQuantEngine(client) {
         return ma50;
       }
 
-      const openCampaign = campaigns.find((camp) => camp.symbol === symbol && camp.status === "open");
-      if (openCampaign) {
+      const openCampaignsForSymbol = campaigns.filter((camp) => camp.symbol === symbol && camp.status === "open");
+      for (const openCampaign of openCampaignsForSymbol) {
         if (price === null || price === undefined || isNaN(price)) continue; // never act on a missing/invalid price
         const buys = openCampaign.executions.filter((e) => e.type === "entry" || e.type === "add");
         const sells = openCampaign.executions.filter((e) => e.type === "exit");
@@ -230,9 +230,19 @@ async function runQuantEngine(client) {
             openCampaign.status = "closed";
             openCampaign.closedAt = exec.date;
           }
-          results.push({ symbol, action, reason, price, shares: sellQty });
+          results.push({ symbol, action, reason, price, shares: sellQty, strategy: openCampaign.strategy });
         }
-      } else if (quantList.includes(symbol)) {
+      }
+
+      // ---- new-entry check runs independently of the loop above — a symbol
+      // already having an OPEN position under one strategy does not block a
+      // DIFFERENT strategy from opening its own independent position on the
+      // same symbol. Each strategy's signal is its own thesis and its own
+      // trade; holding a bottom-reversal position doesn't mean you skip a
+      // VCP breakout that fires three days later on the same name. The only
+      // thing prevented is DOUBLING UP the same strategy on top of itself
+      // while it already has an open position. ----
+      if (quantList.includes(symbol)) {
         if (price === null || price === undefined || isNaN(price)) continue;
         let setups = computeQuantStrategies(dates, o, c, h, l, v, idx);
         // in a weak/downtrending market, only relative-strength ("uptrend"
@@ -240,8 +250,9 @@ async function runQuantEngine(client) {
         // until the broad market itself stabilizes (too many bears in control
         // to trust a bottom-reversal signal in an individual name).
         if (marketRegime === "weak") setups = setups.filter((s) => s.bucket === "uptrend");
-        const setup = setups[0]; // if more than one fires the same day, take the first (sorted by detection order: uptrend strategies first)
-        if (setup) {
+        const alreadyOpenStrategies = new Set(openCampaignsForSymbol.filter((c) => c.status === "open").map((c) => c.strategy));
+        for (const setup of setups) {
+          if (alreadyOpenStrategies.has(setup.strategy)) continue; // 同一个策略已经在持仓中，不重复开一笔一样的
           const shares = Math.floor(ENTRY_SIZE_USD / price);
           if (shares > 0 && cash >= price * shares) {
             const newCampaign = {
@@ -261,6 +272,10 @@ async function runQuantEngine(client) {
               trailAnchorPeriod: setup.trailAnchorPeriod || 50,
               dynamicStop: !!setup.dynamicStop,
               pendingStop: null,
+              bothMAFired: !!setup.bothMAFired,
+              secondaryMAStrategy: setup.secondaryMAStrategy || null,
+              secondaryMAStop: setup.secondaryMAStop || null,
+              confluenceWith: setup.confluenceWith || [],
               // store points by DATE, not raw array index — the daily series
               // window shifts every day, so a raw index captured today won't
               // point at the same bar when re-fetched on a later day.
@@ -279,7 +294,7 @@ async function runQuantEngine(client) {
             };
             campaigns.push(newCampaign);
             cash -= price * shares;
-            results.push({ symbol, action: "entry", price, shares, strategy: setup.strategy });
+            results.push({ symbol, action: "entry", price, shares, strategy: setup.strategy, bothMAFired: !!setup.bothMAFired, secondaryMAStrategy: setup.secondaryMAStrategy || null, confluenceWith: setup.confluenceWith || [] });
           }
         }
       }
