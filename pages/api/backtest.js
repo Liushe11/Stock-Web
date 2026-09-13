@@ -3,7 +3,7 @@ const { computeQuantStrategies, sma, isSevereBreakdownBar } = require("../../lib
 
 export const config = { maxDuration: 60 };
 
-const MAX_HOLD_DAYS = 60; // applies only to strategies with a real measured/gap target (VCP, platform breakout, cup&handle, W底, checklist) — if neither target nor stop is hit within this many trading days, force-close and tag "超时平仓"
+const MAX_HOLD_DAYS = 60; // applies only to strategies WITHOUT a trailing MA stop (VCP, platform breakout, cup&handle, W底, checklist) — these have real measured/gap targets that should resolve in reasonable time. 均线反转上穿 (skipRRGate) has no cap: the whole point is riding the trend until the anchor MA breaks, however long that takes.
 const ENTRY_SIZE_USD = 1000; // matches the live quant engine's $1000 entry size, so backtest $ figures stay directly comparable
 const STARTING_CAPITAL = 10000;
 
@@ -18,111 +18,149 @@ function rollingAvg(arr, period) {
   return out;
 }
 
-// Simplified backtest: replays the exact same entry detector used live
-// (computeQuantStrategies) day by day. Each simulated trade closes fully and
-// cleanly at whichever comes first — stop hit (loss) or target1 hit (win) —
-// rather than trying to replicate the live partial-exit machinery. This
-// trades some realism for a clean, unambiguous win/loss count.
+// Day-by-day simulation — mirrors how the live engine (scan.js) actually
+// works, for two reasons you pointed out:
 //
-// EXCEPTION for strategies flagged skipRRGate (均线反转上穿 A1/A2): these
-// don't have a real "stop" — the stop IS the anchor MA (s.trailAnchorPeriod),
-// recomputed day by day, with the same "breach one day -> confirm the next
-// day, unless it's a severe breakdown bar -> exit same day" rule used live
-// (see evaluateMAStop-equivalent logic below). They also have NO artificial
-// hold-period cap: the entire point of this strategy is "ride the trend
-// until the anchor MA breaks" — capping it at 60 trading days would
-// prematurely chop off a trend that's still working and corrupt the win-rate
-// numbers exactly the way it did for INTC's 2026-04-01 trade (that "+174.25%
-// 超时平仓" wasn't really a timeout at all — see below).
+// 1) MULTIPLE INDEPENDENT POSITIONS PER SYMBOL. The old version used a
+//    single shared "cursor" per symbol: once ANY strategy opened a trade, no
+//    OTHER strategy's signal on that same symbol was even evaluated until
+//    that one trade closed — which could be months later for a strong trend
+//    riding on a trailing stop. Live trading was never actually built that
+//    way (scan.js tracks one open campaign PER (symbol, strategy) pair, not
+//    per symbol), so the backtest was diverging from what actually happens
+//    live and silently swallowing real opportunities. Now: one open position
+//    per (symbol, strategy) — a bottom-reversal position and a VCP breakout
+//    on the same symbol can be open at the same time, each managed on its
+//    own, exactly like live.
 //
-// ANOTHER FIX: a trade opened near the END of the available price history
-// (e.g. within the last ~60 trading days) will run out of future bars to
-// check before it can resolve. The old code lumped this together with a
-// genuine 60-day timeout and called both "超时平仓" — but "ran out of data
-// because today is today" is NOT the same thing as "held 60 days and neither
-// stop nor target fired". These are now tagged separately (stillOpen: true,
-// exitReason "仍持仓（数据截至今日，尚未分出胜负）") and excluded from the
-// win/loss statistics in the handler below, since an unresolved position's
-// current paper P&L isn't a settled win or loss.
+// 2) PARTIAL EXITS ARE SIMULATED, not collapsed into "one full exit at
+//    whichever of stop/target comes first". For 均线反转上穿 (skipRRGate),
+//    hitting target1 (+20%) now actually sells half and lets the other half
+//    keep riding the trailing MA stop — same as live — instead of closing
+//    the whole position at target1 and understating what the remainder
+//    would have gone on to make.
 function backtestSymbol(dates, o, c, h, l, v, strategyFilter) {
   const n = c.length;
   if (n < 260) return null;
-  const trades = [];
   const maCache = { 20: sma(c, 20), 50: sma(c, 50), 200: sma(c, 200) };
   const avgVol20Series = rollingAvg(v, 20);
-  let idx = 220; // needs enough history for the longest-lookback strategy (长期三角收敛突破)
-  while (idx < n - 1) {
+  const trades = [];
+  const open = {}; // strategy name -> position, at most one open position per (symbol, strategy) since backtestSymbol is already scoped to a single symbol
+
+  function closePosition(pos, exitIdx, exitPrice, exitReason, stillOpen) {
+    pos.legs.push({ idx: exitIdx, price: exitPrice, shares: pos.sharesRemaining, type: "final" });
+    const totalCost = pos.entryPrice * pos.shares;
+    const proceeds = pos.legs.reduce((a, leg) => a + leg.price * leg.shares, 0);
+    const pnlDollar = proceeds - totalCost;
+    trades.push({
+      strategy: pos.strategy,
+      bucket: pos.bucket,
+      entryDate: dates[pos.entryIdx].slice(0, 10),
+      entryPrice: pos.entryPrice,
+      exitDate: dates[exitIdx].slice(0, 10),
+      exitPrice,
+      exitReason,
+      stillOpen: !!stillOpen,
+      partialExits: pos.legs.length - 1, // 0 = 一次性全部平仓；1+ = 中途有减仓（比如目标1减半仓）
+      returnPct: (pnlDollar / totalCost) * 100,
+      holdDays: exitIdx - pos.entryIdx,
+      win: pnlDollar > 0,
+      shares: pos.shares,
+      pnlDollar,
+      bothMAFired: !!pos.bothMAFired,
+      secondaryMAStrategy: pos.secondaryMAStrategy || null,
+      confluenceWith: pos.confluenceWith || [],
+    });
+  }
+
+  for (let idx = 220; idx < n; idx++) {
+    const price = c[idx];
+
+    // ---- 1) 先管理所有已经开着的仓位（同一支票下，不同策略的仓位互不影响）----
+    for (const stratName of Object.keys(open)) {
+      const pos = open[stratName];
+      let exitAll = false, exitReason = null;
+
+      if (pos.trailSeries) {
+        // 均线反转上穿：止损是每天重算的锚点均线，跌破当天不立即离场，
+        // 连续两天收盘都跌破才确认；除非当天是放量大阴线，直接当天离场
+        const level = pos.trailSeries[idx];
+        if (level !== null && price < level) {
+          const severe = isSevereBreakdownBar(o[idx], c[idx], v[idx], avgVol20Series[idx]);
+          if (severe || pos.pendingBreakSince !== null) {
+            exitAll = true;
+            exitReason = severe ? "大阴线放量急跌（当天止损）" : `连续两日收盘跌破MA${pos.trailAnchorPeriod}`;
+          } else {
+            pos.pendingBreakSince = idx;
+          }
+        } else {
+          pos.pendingBreakSince = null;
+        }
+      } else if (pos.stop !== null && price < pos.stop) {
+        exitAll = true; exitReason = "止损";
+      }
+
+      if (!exitAll && !pos.target1Hit && pos.target && price >= pos.target) {
+        if (pos.trailSeries) {
+          // 目标1只是部分止盈的检查点：减半仓，剩下一半继续跟踪止损锚点，不整笔平仓
+          const sellShares = Math.max(1, Math.floor(pos.sharesRemaining / 2));
+          pos.legs.push({ idx, price, shares: sellShares, type: "target1_partial" });
+          pos.sharesRemaining -= sellShares;
+          pos.target1Hit = true;
+        } else {
+          exitAll = true; exitReason = "目标1";
+        }
+      }
+
+      // 真正的60个交易日超时——只对没有跟踪止损的形态类策略生效；
+      // 均线反转上穿没有持有期上限，扫到数据结尾为止
+      if (!exitAll && !pos.trailSeries && idx - pos.entryIdx >= MAX_HOLD_DAYS) {
+        exitAll = true; exitReason = "超时平仓";
+      }
+
+      if (exitAll) {
+        closePosition(pos, idx, price, exitReason, false);
+        delete open[stratName];
+      }
+    }
+
+    // ---- 2) 检查今天有没有新信号——同一策略在这支票上已经有仓位的话不重复开，
+    // 但不同策略互相不受影响（今天VCP触发，不会因为均线反转还持仓着就被拦下）----
     let setups = computeQuantStrategies(dates, o, c, h, l, v, idx);
     if (strategyFilter) setups = setups.filter((s) => s.strategy === strategyFilter);
-    if (setups.length) {
-      const s = setups[0];
-      const entryPrice = c[idx];
-      let exitIdx = null, exitPrice = null, exitReason = null;
-      const trailSeries = s.skipRRGate && maCache[s.trailAnchorPeriod] ? maCache[s.trailAnchorPeriod] : null;
-      const scanEnd = trailSeries ? n : Math.min(n, idx + 1 + MAX_HOLD_DAYS); // 无持有期上限：纯趋势跟随策略扫到数据结尾为止
-      let pendingBreakSince = null; // 跌破锚点均线的"待确认"标记，和scan.js的pendingStop是同一套规则
-      for (let j = idx + 1; j < scanEnd; j++) {
-        if (trailSeries) {
-          const level = trailSeries[j];
-          if (level !== null && c[j] < level) {
-            const severe = isSevereBreakdownBar(o[j], c[j], v[j], avgVol20Series[j]);
-            if (severe || pendingBreakSince !== null) {
-              exitIdx = j; exitPrice = c[j];
-              exitReason = severe ? "大阴线放量急跌（当天止损，不等确认）" : `连续两日收盘跌破MA${s.trailAnchorPeriod}（确认离场）`;
-              break;
-            }
-            pendingBreakSince = j; // 第一天跌破，先标记，不出场，等明天确认
-          } else {
-            pendingBreakSince = null; // 收回到线上方了，解除标记
-          }
-        } else if (c[j] < s.stop) {
-          exitIdx = j; exitPrice = c[j]; exitReason = "止损"; break;
-        }
-        if (s.target && c[j] >= s.target) {
-          exitIdx = j; exitPrice = c[j];
-          exitReason = trailSeries ? "目标1（+20%，简化模型按全部平仓处理；实盘是减半仓，剩余继续跟踪止损锚点）" : "目标1";
-          break;
-        }
-      }
-      let stillOpen = false;
-      if (exitIdx === null) {
-        if (trailSeries) {
-          // 没有持有期上限的策略，扫到数据结尾都没有触发止损/目标——不是超时，
-          // 是这笔模拟持仓到"今天"为止还有效，只是数据到这就没了
-          exitIdx = n - 1;
-          exitPrice = c[exitIdx];
-          exitReason = "仍持仓（数据截至今日，尚未分出胜负）";
-          stillOpen = true;
-        } else {
-          const genuineTimeout = idx + MAX_HOLD_DAYS < n; // 真的撑满60个交易日了，不是数据不够
-          exitIdx = Math.min(n - 1, idx + MAX_HOLD_DAYS);
-          exitPrice = c[exitIdx];
-          exitReason = genuineTimeout ? "超时平仓" : "仍持仓（数据截至今日，尚未分出胜负）";
-          stillOpen = !genuineTimeout;
-        }
-      }
-      const shares = Math.floor(ENTRY_SIZE_USD / entryPrice) || 0;
-      const pnlDollar = (exitPrice - entryPrice) * shares;
-      trades.push({
+    for (const s of setups) {
+      if (open[s.strategy]) continue; // 这个策略在这支票上已经有仓位了，不重复开
+      const shares = Math.floor(ENTRY_SIZE_USD / price) || 0;
+      if (shares <= 0) continue;
+      open[s.strategy] = {
         strategy: s.strategy,
         bucket: s.bucket,
-        entryDate: dates[idx].slice(0, 10),
-        entryPrice,
-        exitDate: dates[exitIdx].slice(0, 10),
-        exitPrice,
-        exitReason,
-        stillOpen,
-        returnPct: ((exitPrice - entryPrice) / entryPrice) * 100,
-        holdDays: exitIdx - idx,
-        win: exitPrice > entryPrice,
+        entryIdx: idx,
+        entryPrice: price,
         shares,
-        pnlDollar,
-      });
-      idx = exitIdx + 1; // no overlapping trades on the same symbol, matching live behavior
-    } else {
-      idx += 1;
+        sharesRemaining: shares,
+        stop: s.stop,
+        target: s.target,
+        trailAnchorPeriod: s.trailAnchorPeriod,
+        trailSeries: s.skipRRGate && maCache[s.trailAnchorPeriod] ? maCache[s.trailAnchorPeriod] : null,
+        pendingBreakSince: null,
+        target1Hit: false,
+        legs: [],
+        bothMAFired: !!s.bothMAFired,
+        secondaryMAStrategy: s.secondaryMAStrategy || null,
+        confluenceWith: s.confluenceWith || [],
+      };
     }
   }
+
+  // ---- 扫到数据结尾还开着的仓位——不是超时，是这笔到"今天"为止还有效，
+  // 只是数据到这就没了，标注清楚，不计入胜负统计 ----
+  for (const stratName of Object.keys(open)) {
+    const pos = open[stratName];
+    closePosition(pos, n - 1, c[n - 1], "仍持仓（数据截至今日，尚未分出胜负）", true);
+  }
+
+  trades.sort((a, b) => (a.entryDate < b.entryDate ? -1 : a.entryDate > b.entryDate ? 1 : 0));
   return trades;
 }
 
