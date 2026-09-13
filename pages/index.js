@@ -689,7 +689,7 @@ function StrategyCheatSheet() {
     <div>
       <div className="watchlistHeader"><span>策略速查表</span></div>
       <div className="note" style={{ marginBottom: 10 }}>
-        所有策略的目标价逻辑统一：优先用现价上方最近的未回补缺口当目标1（比数学测量目标更近才采用），第二个未回补缺口或52周最高价当目标2（哪个更近用哪个）。开仓统一固定约$1000，触发前还要过两道关：①盈亏比至少1:1.5，不够直接不开仓；②大盘环境（SPY是否站上50日均线）偏弱时，只放行"上升趋势"类策略，暂停"下降趋势反转"类策略。<b>例外：均线反转上穿（A1/A2）目标1固定为+20%（不是缺口测算），没有目标2，也不参与盈亏比门槛检查</b>。所有策略只要是"跌破均线"类型的止损（均线反转上穿从第一天起的动态止损、以及任何策略止盈过一次后剩余仓位的移动止损），统一遵循：跌破当天不立即离场，等第二天收盘确认还在线下方才清仓；例外是跌破当天本身是放量大阴线（收盘比开盘跌超7%且量≥20日均量1.5倍），判定严重走坏，当天直接离场。固定价位的初始止损（VCP/平台突破/杯柄/W底在止盈之前的止损）不受此规则影响，跌破当天照常离场。
+        所有策略的目标价逻辑统一：优先用现价上方最近的未回补缺口当目标1（比数学测量目标更近才采用），第二个未回补缺口或52周最高价当目标2（哪个更近用哪个）。开仓统一固定约$1000，触发前还要过两道关：①盈亏比至少1:1.5，不够直接不开仓；②大盘环境（SPY是否站上50日均线）偏弱时，只放行"上升趋势"类策略，暂停"下降趋势反转"类策略。<b>例外：均线反转上穿（A1/A2）目标1固定为+20%（不是缺口测算），没有目标2，也不参与盈亏比门槛检查</b>。所有策略只要是"跌破均线"类型的止损（均线反转上穿从第一天起的动态止损、以及任何策略止盈过一次后剩余仓位的移动止损），统一遵循：跌破当天不立即离场，等第二天收盘确认还在线下方才清仓；例外是跌破当天本身是放量大阴线（收盘比开盘跌超7%且量≥20日均量1.5倍），判定严重走坏，当天直接离场。固定价位的初始止损（VCP/平台突破/杯柄/W底在止盈之前的止损）不受此规则影响，跌破当天照常离场。同一支股票可以同时持有多个不同策略各自的独立仓位——已经因为某个策略持仓中，不影响另一个策略的信号照常开仓；只有同一个策略不会在自己已经持仓时重复开一笔。回测现在也是按这套逐日模拟的：同一支票不同策略的仓位互不阻塞，目标1命中是真的减半仓、剩下一半继续跟踪止损锚点，不是简化成一次性全部平仓——和实盘的记账方式一致，不再是"哪个先到算哪个"的简化模型。
       </div>
       {STRATEGY_CHEAT_SHEET.map((group) => (
         <div key={group.bucket} style={{ marginBottom: 14 }}>
@@ -951,7 +951,7 @@ function BacktestPanel({ currentSymbol }) {
               <div className="colHead" style={{ marginTop: 10 }}>最近{result.trades.length}笔明细</div>
               {result.trades.slice().reverse().map((t, i) => (
                 <div key={i} className="row">
-                  <div className="k">{t.entryDate} {t.strategy} → {t.exitDate}（{t.exitReason}）</div>
+                  <div className="k">{(t.bothMAFired || (t.confluenceWith && t.confluenceWith.length > 0)) && <span className="confluenceBadge">⭐多重确认</span>}{t.entryDate} {t.strategy} → {t.exitDate}（{t.exitReason}）</div>
                   <div className="v"><span className={t.win ? "up" : "down"}>{fmtPct(t.returnPct)} · ${fmt(t.pnlDollar)}</span></div>
                 </div>
               ))}
@@ -1101,12 +1101,15 @@ function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital,
               chartPattern = { points: patternPoints, stop: c.plannedStop, target: c.plannedTarget, target2: c.plannedTarget2 };
             }
             return (
-              <details key={c.id} className="campaignCard">
+              <details key={c.id} className={"campaignCard" + ((c.bothMAFired || (c.confluenceWith && c.confluenceWith.length)) ? " confluence" : "")}>
                 <summary>
                   <span className={"campaignStatus " + (c.status === "open" ? "open" : "closed")}>{c.status === "open" ? "持仓中" : "已平仓"}</span>
+                  {(c.bothMAFired || (c.confluenceWith && c.confluenceWith.length)) && <span className="confluenceBadge">⭐ 多重确认</span>}
                   <b>{c.symbol}</b> · {c.strategy} · <span className={pnl >= 0 ? "up" : "down"}>${fmt(pnl)}</span>
                 </summary>
                 <div className="note">开仓：{fmtDateTime(c.openedAt)}{c.closedAt ? ` · 平仓：${fmtDateTime(c.closedAt)}` : ""}</div>
+                {c.bothMAFired && <div className="note">⭐ 触发当天MA50和MA200同时被上穿——{c.secondaryMAStrategy}同一天也满足条件（止损${fmt(c.secondaryMAStop)}），实际按风险更小的一个开仓，另一个作为多重确认参考</div>}
+                {c.confluenceWith && c.confluenceWith.length > 0 && <div className="note">⭐ 同一天这支股票还触发了：{c.confluenceWith.join("、")}</div>}
                 <button className="wlSmallBtn" style={{ color: "var(--down)", borderColor: "var(--down)", marginBottom: 8 }} onClick={() => onDeleteCampaign(c.id, c.symbol)}>删除这笔记录</button>
                 <div className="note">买入价 ${fmt(entryExec ? entryExec.price : null)} · {c.dynamicStop ? `止损：跌破MA${c.trailAnchorPeriod}（动态，开仓时约$${fmt(c.plannedStop)}）` : `计划止损 $${fmt(c.plannedStop)}`} · {c.plannedTarget ? `目标1 $${fmt(c.plannedTarget)}${c.plannedTarget2 ? ` · 目标2 $${fmt(c.plannedTarget2)}` : ""}` : "无固定目标价，持有至跌破止损锚点"}{c.rewardRiskRatio ? ` · 盈亏比 1:${c.rewardRiskRatio}` : ""}</div>
                 {c.marketRegimeAtEntry && <div className="note">开仓时大盘环境：{c.marketRegimeAtEntry === "healthy" ? "健康（SPY站上50日均线）" : c.marketRegimeAtEntry === "weak" ? "偏弱（SPY跌破50日均线，仅放行趋势型策略）" : "未知"}</div>}
