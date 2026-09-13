@@ -666,7 +666,7 @@ const STRATEGY_CHEAT_SHEET = [
   {
     bucket: "当前启用（A-E 体系）· 正在按顺序逐个验证",
     strategies: [
-      { name: "均线止跌反转 A1（破MA50看MA20）/ A2（破MA200看MA50）", trigger: "结构：近20天该均线走平或上行（不能是明显下行趋势中的均线）；近3-15天内有过一次局部回调低点，此后反弹至少2%；触发：现价站上该均线即可，不要求当年真正贴近均线数值——像NBIS这种暴力拉升的票，均线会被远远甩在价格下方，回调也未必碰到均线本身，只要有回调+反弹+站上均线就算数；成交量只要求不明显低于均量（≥0.6x）", stop: "止损锚点分两种情况（v17修正）：情况A——更快的均线还没追上来（比如破MA200时MA50仍明显低于MA200），止损设在触发均线本身（MA200/MA50），跌破它才离场，不提前放宽到还落后一大截的更快均线上；情况B——更快的均线已经追近（阈值内）或已经反超，止损收紧到那条更快的均线（MA50/MA20），跌破它才离场。两种情况都不是开仓时定死的价位，而是每天用当前锚点均线的值重新判断" },
+      { name: "均线反转上穿 A1（MA50）/ A2（MA200）", trigger: "触发：今日收盘价第一次上穿该均线（今日收盘>今日MA 且 昨日收盘<=昨日MA），就是K线上穿均线的那一根，不要求提前有回调或反弹；成交量：今日成交量不能低于MAVOL20的0.5倍，防止无量假突破。没有其他结构性前提条件（不要求均线走平/上行，不要求提前贴近）", stop: "止损锚点分两种情况：破MA200时看MA50、破MA50时看MA20——情况A：更快的均线还没追上来（低于触发均线），止损=触发均线本身（MA200/MA50），跌破它才离场；情况B：更快的均线已经追上/反超触发均线，止损收紧到那条更快的均线（MA50/MA20），跌破它才离场。两种情况都没有固定止盈目标价——持有到止损锚点被跌破为止，不分批止盈，也不参与全局盈亏比≥1.5的门槛检查（因为没有目标价，风控完全交给止损本身，只要求止损离现价有实际意义的距离，不能贴着现价1%以内）" },
       { name: "VCP波动收敛突破（B）", trigger: "结构：60-180天内任一窗口，连续2-3次回撤幅度递减，最后一次回撤≤15%；成交量：近3日缩量至50日均量65%以下；触发：放量(≥1.1-1.5x)突破拐点；综合匹配度≥65分", stop: "最后一次回撤低点/拐点下方2.5%，取更紧的" },
       { name: "平台整理均线多头突破（C）", trigger: "结构：近60日形成振幅<60%的平台整理；触发：MA10/MA20/MA50目前多头排列，且这个排列是近15天内新形成的（不是盘整了几个月的老排列），突破平台上沿。成交量不再是硬性1.3x门槛，只要求不低于均量的70%", stop: "平台下沿或MA50，取更紧的。持仓后：平台贴着MA200的用MA50做移动止损基准，贴着MA50的用MA20做基准" },
       { name: "杯柄形态突破（D）", trigger: "经典杯柄形态，柄部窄幅缩量整理后突破柄部高点", stop: "柄部低点下方" },
@@ -689,7 +689,7 @@ function StrategyCheatSheet() {
     <div>
       <div className="watchlistHeader"><span>策略速查表</span></div>
       <div className="note" style={{ marginBottom: 10 }}>
-        所有策略的目标价逻辑统一：优先用现价上方最近的未回补缺口当目标1（比数学测量目标更近才采用），第二个未回补缺口或52周最高价当目标2（哪个更近用哪个）。开仓统一固定约$1000，触发前还要过两道关：①盈亏比至少1:1.5，不够直接不开仓；②大盘环境（SPY是否站上50日均线）偏弱时，只放行"上升趋势"类策略，暂停"下降趋势反转"类策略。
+        所有策略的目标价逻辑统一：优先用现价上方最近的未回补缺口当目标1（比数学测量目标更近才采用），第二个未回补缺口或52周最高价当目标2（哪个更近用哪个）。开仓统一固定约$1000，触发前还要过两道关：①盈亏比至少1:1.5，不够直接不开仓；②大盘环境（SPY是否站上50日均线）偏弱时，只放行"上升趋势"类策略，暂停"下降趋势反转"类策略。<b>例外：均线反转上穿（A1/A2）没有固定目标价，也不参与盈亏比门槛检查</b>——持有到止损锚点被跌破为止。
       </div>
       {STRATEGY_CHEAT_SHEET.map((group) => (
         <div key={group.bucket} style={{ marginBottom: 14 }}>
@@ -867,8 +867,8 @@ function BacktestAllPanel({ symbols }) {
 
 const BACKTEST_STRATEGY_OPTIONS = [
   { value: "all", label: "全部策略" },
-  { value: "均线止跌反转（MA50→MA20）", label: "均线止跌反转 A1（破MA50看MA20）" },
-  { value: "均线止跌反转（MA200→MA50）", label: "均线止跌反转 A2（破MA200看MA50）" },
+  { value: "均线反转上穿（MA50）", label: "均线反转 A1（上穿MA50）" },
+  { value: "均线反转上穿（MA200）", label: "均线反转 A2（上穿MA200）" },
   { value: "VCP波动收敛突破", label: "VCP波动收敛突破 B" },
   { value: "平台整理均线多头突破", label: "平台整理均线多头突破 C" },
   { value: "杯柄形态突破", label: "杯柄形态突破 D" },
@@ -1108,7 +1108,7 @@ function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital,
                 </summary>
                 <div className="note">开仓：{fmtDateTime(c.openedAt)}{c.closedAt ? ` · 平仓：${fmtDateTime(c.closedAt)}` : ""}</div>
                 <button className="wlSmallBtn" style={{ color: "var(--down)", borderColor: "var(--down)", marginBottom: 8 }} onClick={() => onDeleteCampaign(c.id, c.symbol)}>删除这笔记录</button>
-                <div className="note">买入价 ${fmt(entryExec ? entryExec.price : null)} · {c.dynamicStop ? `止损：跌破MA${c.trailAnchorPeriod}（动态，开仓时约$${fmt(c.plannedStop)}）` : `计划止损 $${fmt(c.plannedStop)}`} · 目标1 ${fmt(c.plannedTarget)}{c.plannedTarget2 ? ` · 目标2 ${fmt(c.plannedTarget2)}` : ""}{c.rewardRiskRatio ? ` · 盈亏比 1:${c.rewardRiskRatio}` : ""}</div>
+                <div className="note">买入价 ${fmt(entryExec ? entryExec.price : null)} · {c.dynamicStop ? `止损：跌破MA${c.trailAnchorPeriod}（动态，开仓时约$${fmt(c.plannedStop)}）` : `计划止损 $${fmt(c.plannedStop)}`} · {c.plannedTarget ? `目标1 $${fmt(c.plannedTarget)}${c.plannedTarget2 ? ` · 目标2 $${fmt(c.plannedTarget2)}` : ""}` : "无固定目标价，持有至跌破止损锚点"}{c.rewardRiskRatio ? ` · 盈亏比 1:${c.rewardRiskRatio}` : ""}</div>
                 {c.marketRegimeAtEntry && <div className="note">开仓时大盘环境：{c.marketRegimeAtEntry === "healthy" ? "健康（SPY站上50日均线）" : c.marketRegimeAtEntry === "weak" ? "偏弱（SPY跌破50日均线，仅放行趋势型策略）" : "未知"}</div>}
                 {entryExec && entryExec.reason && <div className="note">开仓依据：{entryExec.reason}</div>}
                 {c.executions.map((e) => (
