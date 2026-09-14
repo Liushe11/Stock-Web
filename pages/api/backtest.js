@@ -101,8 +101,9 @@ function backtestSymbol(dates, o, c, h, l, v, strategyFilter) {
       }
 
       if (!exitAll && !pos.target1Hit && pos.target && price >= pos.target) {
-        if (pos.trailSeries) {
-          // 目标1只是部分止盈的检查点：减半仓，剩下一半继续跟踪止损锚点，不整笔平仓
+        if (pos.skipRRGate) {
+          // 目标1只是部分止盈的检查点（不管止损是均线动态的还是固定的）：
+          // 减半仓，剩下一半继续持有，不整笔平仓
           const sellShares = Math.max(1, Math.floor(pos.sharesRemaining / 2));
           pos.legs.push({ idx, price, shares: sellShares, type: "target1_partial" });
           pos.sharesRemaining -= sellShares;
@@ -112,9 +113,10 @@ function backtestSymbol(dates, o, c, h, l, v, strategyFilter) {
         }
       }
 
-      // 真正的60个交易日超时——只对没有跟踪止损的形态类策略生效；
-      // 均线反转上穿没有持有期上限，扫到数据结尾为止
-      if (!exitAll && !pos.trailSeries && idx - pos.entryIdx >= MAX_HOLD_DAYS) {
+      // 真正的60个交易日超时——只对没有跟踪止损/没有RR门槛豁免的形态类策略
+      // 生效（VCP/平台突破/杯柄）；均线反转上穿、W底反转、圆弧底反转都是
+      // "持有到止损位被跌破为止"，没有人为的持有期上限
+      if (!exitAll && !pos.skipRRGate && idx - pos.entryIdx >= MAX_HOLD_DAYS) {
         exitAll = true; exitReason = "超时平仓";
       }
 
@@ -141,6 +143,7 @@ function backtestSymbol(dates, o, c, h, l, v, strategyFilter) {
         sharesRemaining: shares,
         stop: s.stop,
         target: s.target,
+        skipRRGate: !!s.skipRRGate,
         trailAnchorPeriod: s.trailAnchorPeriod,
         trailSeries: s.skipRRGate && maCache[s.trailAnchorPeriod] ? maCache[s.trailAnchorPeriod] : null,
         pendingBreakSince: null,
