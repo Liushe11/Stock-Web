@@ -9,6 +9,16 @@ function fmtPct(n, d = 2) {
   if (n === null || n === undefined || isNaN(n)) return "—";
   return (n >= 0 ? "+" : "") + Number(n).toFixed(d) + "%";
 }
+// 多重确认：同一天不止一个策略/均线周期一起触发，数出总共几个，星星数量跟着数量走
+// （不是固定一颗星）——count里的1是它自己，再加上bothMAFired（MA50/MA200同时触发，
+// 算一个额外确认）和confluenceWith里列出的其他策略个数。
+function confluenceCount(item) {
+  const count = 1 + (item.bothMAFired ? 1 : 0) + (item.confluenceWith && item.confluenceWith.length ? item.confluenceWith.length : 0);
+  if (count <= 1) return null;
+  const names = { 2: "双重确认", 3: "三重确认", 4: "四重确认", 5: "五重确认" };
+  return { count, stars: "⭐".repeat(Math.min(count, 5)), label: names[count] || `${count}重确认` };
+}
+
 function fmtBig(n) {
   if (n === null || n === undefined || isNaN(n)) return "—";
   if (n >= 1e9) return (n / 1e9).toFixed(2) + "B";
@@ -951,12 +961,15 @@ function BacktestPanel({ currentSymbol }) {
                 </div>
               ))}
               <div className="colHead" style={{ marginTop: 10 }}>最近{result.trades.length}笔明细</div>
-              {result.trades.slice().reverse().map((t, i) => (
-                <div key={i} className="row">
-                  <div className="k">{(t.bothMAFired || (t.confluenceWith && t.confluenceWith.length > 0)) && <span className="confluenceBadge">⭐多重确认</span>}{t.entryDate} {t.strategy} → {t.exitDate}（{t.exitReason}）</div>
-                  <div className="v"><span className={t.win ? "up" : "down"}>{fmtPct(t.returnPct)} · ${fmt(t.pnlDollar)}</span></div>
-                </div>
-              ))}
+              {result.trades.slice().reverse().map((t, i) => {
+                const conf = confluenceCount(t);
+                return (
+                  <div key={i} className="row">
+                    <div className="k">{conf && <span className="confluenceBadge">{conf.stars} {conf.label}</span>}{t.entryDate} {t.strategy} → {t.exitDate}（{t.exitReason}）</div>
+                    <div className="v"><span className={t.win ? "up" : "down"}>{fmtPct(t.returnPct)} · ${fmt(t.pnlDollar)}</span></div>
+                  </div>
+                );
+              })}
             </>
           )}
         </div>
@@ -1102,11 +1115,12 @@ function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital,
                   : [{ i: entryIdx, price: entryExec.price, label: c.strategy }];
               chartPattern = { points: patternPoints, stop: c.plannedStop, target: c.plannedTarget, target2: c.plannedTarget2 };
             }
+            const conf = confluenceCount(c);
             return (
-              <details key={c.id} className={"campaignCard" + ((c.bothMAFired || (c.confluenceWith && c.confluenceWith.length)) ? " confluence" : "")}>
+              <details key={c.id} className={"campaignCard" + (conf ? " confluence" : "")}>
                 <summary>
                   <span className={"campaignStatus " + (c.status === "open" ? "open" : "closed")}>{c.status === "open" ? "持仓中" : "已平仓"}</span>
-                  {(c.bothMAFired || (c.confluenceWith && c.confluenceWith.length)) && <span className="confluenceBadge">⭐ 多重确认</span>}
+                  {conf && <span className="confluenceBadge">{conf.stars} {conf.label}</span>}
                   <b>{c.symbol}</b> · {c.strategy} · <span className={pnl >= 0 ? "up" : "down"}>${fmt(pnl)}</span>
                 </summary>
                 <div className="note">开仓：{fmtDateTime(c.openedAt)}{c.closedAt ? ` · 平仓：${fmtDateTime(c.closedAt)}` : ""}</div>
