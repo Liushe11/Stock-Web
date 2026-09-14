@@ -18,7 +18,7 @@ const QUANT_DEFAULT_CAPITAL = 10000;
 // was active when it opened, so win rate can be compared version-to-version
 // even though individual swing trades take days/weeks to resolve and old and
 // new campaigns are inevitably open side by side.
-const STRATEGY_VERSION = "v24-2026-09-13-add-rounding-bottom-strategy";
+const STRATEGY_VERSION = "v25-2026-09-13-bottom-patterns-rr-derived-target-hold-to-fixed-stop";
 
 const RISK_PCT_PER_TRADE = 0.01; // kept for reference, no longer used for sizing
 const MAX_POSITION_PCT = 0.25; // kept for reference, no longer used for sizing
@@ -175,11 +175,15 @@ async function runQuantEngine(client) {
           // the next trading day — a swing setup needs days-to-weeks to play
           // out, and letting it exit for profit the same day it opened was
           // turning this into day-trading.
-        } else if (!action && !openCampaign.dynamicStop && milestones.target1 && trailMA[idx]) {
+        } else if (!action && !openCampaign.dynamicStop && !openCampaign.noTrailAfterTarget && milestones.target1 && trailMA[idx]) {
           // trailing exit uses whichever MA this campaign's strategy flagged
           // as its trail-anchor — once the first partial profit is banked,
           // the remainder rides the trend for as long as that line holds.
-          // (campaigns with dynamicStop already check this from day one above)
+          // (campaigns with dynamicStop already check this from day one above;
+          // campaigns flagged noTrailAfterTarget — W底反转/圆弧底反转 — skip
+          // this entirely and just keep checking their original fixed
+          // plannedStop below instead, since they were never given an MA
+          // anchor to trail in the first place)
           const evalR = evaluateMAStop(openCampaign, trailPeriod, trailMA[idx], price, todayBar, avgVol20);
           if (evalR.breached) {
             if (evalR.exitNow) {
@@ -271,6 +275,7 @@ async function runQuantEngine(client) {
               plannedTarget2: setup.target2 || null,
               trailAnchorPeriod: setup.trailAnchorPeriod || 50,
               dynamicStop: !!setup.dynamicStop,
+              noTrailAfterTarget: !!setup.noTrailAfterTarget,
               pendingStop: null,
               bothMAFired: !!setup.bothMAFired,
               secondaryMAStrategy: setup.secondaryMAStrategy || null,
