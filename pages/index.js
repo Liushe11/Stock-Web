@@ -764,6 +764,8 @@ function BacktestAllPanel({ symbols }) {
   const totalCount = validResults.reduce((a, p) => a + p.summary.count, 0);
   const totalWins = validResults.reduce((a, p) => a + p.summary.wins, 0);
   const totalPnlDollar = validResults.reduce((a, p) => a + (p.summary.totalPnlDollar || 0), 0);
+  const totalOpenPositions = validResults.reduce((a, p) => a + (p.summary.openPositions || 0), 0);
+  const totalUnrealizedPnlDollar = validResults.reduce((a, p) => a + (p.summary.openPositionsUnrealizedPnlDollar || 0), 0);
   const aggregate = totalCount
     ? {
         count: totalCount,
@@ -772,6 +774,8 @@ function BacktestAllPanel({ symbols }) {
         avgReturn: validResults.reduce((a, p) => a + p.summary.avgReturn * p.summary.count, 0) / totalCount,
         avgHoldDays: validResults.reduce((a, p) => a + p.summary.avgHoldDays * p.summary.count, 0) / totalCount,
         totalPnlDollar,
+        totalOpenPositions,
+        totalUnrealizedPnlDollar,
         startingCapital: 10000,
         endingCapital: 10000 + totalPnlDollar,
       }
@@ -816,7 +820,7 @@ function BacktestAllPanel({ symbols }) {
             <>
               <div className={"decisionBox " + (aggregate.totalPnlDollar >= 0 ? "buy" : "avoid")}>
                 <div className="verdict">总胜率 {fmt(aggregate.winRate, 0)}%（{aggregate.wins}/{aggregate.count}）</div>
-                <div className="reason">假设每支股票各自独立从$10,000起始、固定每笔$1000仓位：全部信号合计盈亏 {aggregate.totalPnlDollar >= 0 ? "+" : ""}${fmt(aggregate.totalPnlDollar)}</div>
+                <div className="reason">假设每支股票各自独立从$10,000起始、固定每笔$1000仓位：全部信号合计盈亏 {aggregate.totalPnlDollar >= 0 ? "+" : ""}${fmt(aggregate.totalPnlDollar)}{aggregate.totalOpenPositions > 0 && <> · 另有{aggregate.totalOpenPositions}笔仍持仓中（未计入上面这个数字），浮动盈亏 {aggregate.totalUnrealizedPnlDollar >= 0 ? "+" : ""}${fmt(aggregate.totalUnrealizedPnlDollar)}</>}</div>
                 <div className="metrics">
                   <div className="metric"><div className="k">已测股票数</div><div className="v">{perSymbol.length}</div></div>
                   <div className="metric"><div className="k">平均单笔收益</div><div className="v">{fmtPct(aggregate.avgReturn)}</div></div>
@@ -848,7 +852,7 @@ function BacktestAllPanel({ symbols }) {
                 ) : p.summary.count === 0 ? (
                   <span className="note">无触发</span>
                 ) : (
-                  <span>{fmt(p.summary.winRate, 0)}%（{p.summary.wins}/{p.summary.count}）· <span className={p.summary.totalPnlDollar >= 0 ? "up" : "down"}>${fmt(p.summary.totalPnlDollar)}</span> · 平均{fmt(p.summary.avgHoldDays, 0)}天</span>
+                  <span>{fmt(p.summary.winRate, 0)}%（{p.summary.wins}/{p.summary.count}）· <span className={p.summary.totalPnlDollar >= 0 ? "up" : "down"}>${fmt(p.summary.totalPnlDollar)}</span> · 平均{fmt(p.summary.avgHoldDays, 0)}天{p.summary.openPositions > 0 && <span className="note"> · 另有{p.summary.openPositions}笔仍持仓，浮动{p.summary.openPositionsUnrealizedPnlDollar >= 0 ? "+" : ""}${fmt(p.summary.openPositionsUnrealizedPnlDollar)}</span>}</span>
                 )}
               </summary>
               {!p.error && p.summary.count > 0 && (
@@ -940,6 +944,7 @@ function BacktestPanel({ currentSymbol }) {
             <>
               <div className={"decisionBox " + (result.summary.totalPnlDollar >= 0 ? "buy" : "avoid")}>
                 <div className="verdict">假设$10,000起始，固定每笔$1000仓位：${fmt(result.summary.endingCapital)}（{result.summary.totalPnlDollar >= 0 ? "+" : ""}${fmt(result.summary.totalPnlDollar)}）</div>
+                {result.summary.openPositions > 0 && <div className="reason">另有{result.summary.openPositions}笔仍持仓中（未计入上面这个数字），浮动盈亏 {result.summary.openPositionsUnrealizedPnlDollar >= 0 ? "+" : ""}${fmt(result.summary.openPositionsUnrealizedPnlDollar)}</div>}
               </div>
               <div className="twoCol">
                 <div>
@@ -1872,6 +1877,31 @@ export default function Home() {
                     )}
                   </div>
                 )}
+
+                {(() => {
+                  const quantToday = data.quantSignalsToday || [];
+                  if (quantToday.length === 0) return null;
+                  return (
+                    <div className="signalsBox">
+                      <div className="signalsTitle">量化引擎今日信号（跟候选池/回测用的是同一套判断）</div>
+                      {quantToday.map((qs, i) => {
+                        const conf = confluenceCount(qs);
+                        return (
+                          <div key={i} className={"signalCard" + (conf ? " confluence" : " buy")}>
+                            <div className="signalName">{conf && <span className="confluenceBadge">{conf.stars} {conf.label}</span>}{qs.strategy}</div>
+                            <div className="signalRow"><span>买入价</span><span>${fmt(qs.buy)}</span></div>
+                            <div className="signalRow"><span>止损价</span><span>${fmt(qs.stop)}</span></div>
+                            {qs.target != null && <div className="signalRow"><span>目标价</span><span>${fmt(qs.target)}</span></div>}
+                            {qs.rewardRiskRatio != null && <div className="signalRow"><span>盈亏比</span><span>1:{qs.rewardRiskRatio}</span></div>}
+                            {qs.bothMAFired && <div className="note">⭐ {qs.secondaryMAStrategy}同一天也满足条件（止损${fmt(qs.secondaryMAStop)}），已按风险更小的一个计算</div>}
+                            {qs.confluenceWith && qs.confluenceWith.length > 0 && <div className="note">⭐ 同一天还触发了：{qs.confluenceWith.join("、")}</div>}
+                            <div className="note">{qs.reason}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
 
                 {(() => {
                   const buyList = actionableBuyPatterns.slice(0, 2);
