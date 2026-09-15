@@ -76,65 +76,80 @@ function backtestSymbol(dates, o, c, h, l, v, strategyFilter) {
   for (let idx = 220; idx < n; idx++) {
     const price = c[idx];
 
-    // ---- 1) 先管理所有已经开着的仓位（同一支票下，不同策略的仓位互不影响）----
+    // ---- 1) 先管理所有已经开着的仓位——同一支票、同一个策略也可能同时有
+    // 好几笔（每次触发都是在不同的价格结构上，各自是独立的一笔，不因为
+    // 已经有一笔同策略仓位在持仓就不管后面新开的），所以每个策略名下存的
+    // 是一个数组，不是单个仓位 ----
     for (const stratName of Object.keys(open)) {
-      const pos = open[stratName];
-      let exitAll = false, exitReason = null;
+      const list = open[stratName];
+      for (let pIdx = list.length - 1; pIdx >= 0; pIdx--) {
+        const pos = list[pIdx];
+        let exitAll = false, exitReason = null;
 
-      if (pos.trailSeries) {
-        // 均线反转上穿：止损是每天重算的锚点均线，跌破当天不立即离场，
-        // 连续两天收盘都跌破才确认；除非当天是放量大阴线，直接当天离场
-        const level = pos.trailSeries[idx];
-        if (level !== null && price < level) {
-          const severe = isSevereBreakdownBar(o[idx], c[idx], v[idx], avgVol20Series[idx]);
-          if (severe || pos.pendingBreakSince !== null) {
-            exitAll = true;
-            exitReason = severe ? "大阴线放量急跌（当天止损）" : `连续两日收盘跌破MA${pos.trailAnchorPeriod}`;
+        if (pos.trailSeries) {
+          // 均线反转上穿：止损是每天重算的锚点均线，跌破当天不立即离场，
+          // 连续两天收盘都跌破才确认；除非当天是放量大阴线，直接当天离场
+          const level = pos.trailSeries[idx];
+          if (level !== null && price < level) {
+            const severe = isSevereBreakdownBar(o[idx], c[idx], v[idx], avgVol20Series[idx]);
+            if (severe || pos.pendingBreakSince !== null) {
+              exitAll = true;
+              exitReason = severe ? "大阴线放量急跌（当天止损）" : `连续两日收盘跌破MA${pos.trailAnchorPeriod}`;
+            } else {
+              pos.pendingBreakSince = idx;
+            }
           } else {
-            pos.pendingBreakSince = idx;
+            pos.pendingBreakSince = null;
           }
-        } else {
-          pos.pendingBreakSince = null;
+        } else if (pos.stop !== null && price < pos.stop) {
+          exitAll = true; exitReason = "止损";
         }
-      } else if (pos.stop !== null && price < pos.stop) {
-        exitAll = true; exitReason = "止损";
-      }
 
-      if (!exitAll && !pos.target1Hit && pos.target && price >= pos.target) {
-        if (pos.skipRRGate) {
-          // 目标1只是部分止盈的检查点（不管止损是均线动态的还是固定的）：
-          // 减半仓，剩下一半继续持有，不整笔平仓
-          const sellShares = Math.max(1, Math.floor(pos.sharesRemaining / 2));
-          pos.legs.push({ idx, price, shares: sellShares, type: "target1_partial" });
-          pos.sharesRemaining -= sellShares;
-          pos.target1Hit = true;
-        } else {
-          exitAll = true; exitReason = "目标1";
+        if (!exitAll && !pos.target1Hit && pos.target && price >= pos.target) {
+          if (pos.skipRRGate) {
+            // 目标1只是部分止盈的检查点（不管止损是均线动态的还是固定的）：
+            // 减半仓，剩下一半继续持有，不整笔平仓
+            const sellShares = Math.max(1, Math.floor(pos.sharesRemaining / 2));
+            pos.legs.push({ idx, price, shares: sellShares, type: "target1_partial" });
+            pos.sharesRemaining -= sellShares;
+            pos.target1Hit = true;
+            if (pos.stopAfterTarget1) {
+              // W底反转/圆弧底反转专属：减仓之后止损从原来那个远在底部的
+              // 固定止损，抬到颈线与目标1的中间点——不是直接顶到目标1本身
+              // （怕正常回调假跌破就被踢出局），也不再是那个可能已经涨了
+              // 几倍都追不上的原始止损
+              pos.stop = pos.stopAfterTarget1;
+            }
+          } else {
+            exitAll = true; exitReason = "目标1";
+          }
+        }
+
+        // 真正的60个交易日超时——只对没有跟踪止损/没有RR门槛豁免的形态类策略
+        // 生效（VCP/平台突破/杯柄）；均线反转上穿、W底反转、圆弧底反转都是
+        // "持有到止损位被跌破为止"，没有人为的持有期上限
+        if (!exitAll && !pos.skipRRGate && idx - pos.entryIdx >= MAX_HOLD_DAYS) {
+          exitAll = true; exitReason = "超时平仓";
+        }
+
+        if (exitAll) {
+          closePosition(pos, idx, price, exitReason, false);
+          list.splice(pIdx, 1);
         }
       }
-
-      // 真正的60个交易日超时——只对没有跟踪止损/没有RR门槛豁免的形态类策略
-      // 生效（VCP/平台突破/杯柄）；均线反转上穿、W底反转、圆弧底反转都是
-      // "持有到止损位被跌破为止"，没有人为的持有期上限
-      if (!exitAll && !pos.skipRRGate && idx - pos.entryIdx >= MAX_HOLD_DAYS) {
-        exitAll = true; exitReason = "超时平仓";
-      }
-
-      if (exitAll) {
-        closePosition(pos, idx, price, exitReason, false);
-        delete open[stratName];
-      }
+      if (list.length === 0) delete open[stratName];
     }
 
-    // ---- 2) 检查今天有没有新信号——同一策略在这支票上已经有仓位的话不重复开，
-    // 但不同策略互相不受影响（今天VCP触发，不会因为均线反转还持仓着就被拦下）----
+    // ---- 2) 检查今天有没有新信号——同一策略即使已经有仓位在持仓，新触发
+    // 的也照样开自己的一笔（每次触发的价格结构都不一样，各自独立）；不同
+    // 策略之间本来就互不影响 ----
     let setups = computeQuantStrategies(dates, o, c, h, l, v, idx);
     if (strategyFilter) setups = setups.filter((s) => s.strategy === strategyFilter);
     for (const s of setups) {
-      if (open[s.strategy]) continue; // 这个策略在这支票上已经有仓位了，不重复开
       const shares = Math.floor(ENTRY_SIZE_USD / price) || 0;
       if (shares <= 0) continue;
-      open[s.strategy] = {
+      if (!open[s.strategy]) open[s.strategy] = [];
+      open[s.strategy].push({
         strategy: s.strategy,
         bucket: s.bucket,
         entryIdx: idx,
@@ -143,6 +158,7 @@ function backtestSymbol(dates, o, c, h, l, v, strategyFilter) {
         sharesRemaining: shares,
         stop: s.stop,
         target: s.target,
+        stopAfterTarget1: s.stopAfterTarget1 || null,
         skipRRGate: !!s.skipRRGate,
         trailAnchorPeriod: s.trailAnchorPeriod,
         trailSeries: s.skipRRGate && maCache[s.trailAnchorPeriod] ? maCache[s.trailAnchorPeriod] : null,
@@ -152,15 +168,16 @@ function backtestSymbol(dates, o, c, h, l, v, strategyFilter) {
         bothMAFired: !!s.bothMAFired,
         secondaryMAStrategy: s.secondaryMAStrategy || null,
         confluenceWith: s.confluenceWith || [],
-      };
+      });
     }
   }
 
   // ---- 扫到数据结尾还开着的仓位——不是超时，是这笔到"今天"为止还有效，
   // 只是数据到这就没了，标注清楚，不计入胜负统计 ----
   for (const stratName of Object.keys(open)) {
-    const pos = open[stratName];
-    closePosition(pos, n - 1, c[n - 1], "仍持仓（数据截至今日，尚未分出胜负）", true);
+    for (const pos of open[stratName]) {
+      closePosition(pos, n - 1, c[n - 1], "仍持仓（数据截至今日，尚未分出胜负）", true);
+    }
   }
 
   trades.sort((a, b) => (a.entryDate < b.entryDate ? -1 : a.entryDate > b.entryDate ? 1 : 0));
