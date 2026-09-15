@@ -18,7 +18,7 @@ const QUANT_DEFAULT_CAPITAL = 10000;
 // was active when it opened, so win rate can be compared version-to-version
 // even though individual swing trades take days/weeks to resolve and old and
 // new campaigns are inevitably open side by side.
-const STRATEGY_VERSION = "v25-2026-09-13-bottom-patterns-rr-derived-target-hold-to-fixed-stop";
+const STRATEGY_VERSION = "v26-2026-09-14-raise-stop-after-target1-plus-multi-position-per-strategy";
 
 const RISK_PCT_PER_TRADE = 0.01; // kept for reference, no longer used for sizing
 const MAX_POSITION_PCT = 0.25; // kept for reference, no longer used for sizing
@@ -199,6 +199,14 @@ async function runQuantEngine(client) {
           action = "exit_partial";
           reason = `到达第一目标价 $${openCampaign.plannedTarget.toFixed(2)}，减仓一半止盈`;
           milestones.target1 = true;
+          if (openCampaign.stopAfterTarget1) {
+            // W底反转/圆弧底反转专属：减仓之后止损从原来那个远在底部的固定
+            // 止损，抬到颈线与目标1的中间点——不是直接顶到目标1本身（怕正常
+            // 回调假跌破就被踢出局），但也不再是那个可能已经涨了几倍都追不上
+            // 的原始止损。往后每天检查的plannedStop从这里开始就是这个新值了。
+            reason += `；止损从 $${openCampaign.plannedStop.toFixed(2)} 抬到颈线/目标1中间点 $${openCampaign.stopAfterTarget1.toFixed(2)}`;
+            openCampaign.plannedStop = openCampaign.stopAfterTarget1;
+          }
         } else if (!action && !milestones.target2 && openCampaign.plannedTarget2 && price >= openCampaign.plannedTarget2) {
           action = "exit_partial";
           reason = `到达第二目标价 $${openCampaign.plannedTarget2.toFixed(2)}，再减仓一半`;
@@ -246,6 +254,14 @@ async function runQuantEngine(client) {
       // VCP breakout that fires three days later on the same name. The only
       // thing prevented is DOUBLING UP the same strategy on top of itself
       // while it already has an open position. ----
+      //
+      // UPDATE: that "same strategy = one slot" restriction has been removed.
+      // Each trigger fires at its own distinct price/structure — a fresh
+      // signal is its own independent entity even if it's the same strategy
+      // name as an already-open position on this symbol (e.g. a new 圆弧底
+      // base forming well above where an earlier 圆弧底 position is still
+      // riding). No dedup guard anymore; every fired setup opens its own
+      // campaign, cash permitting.
       if (quantList.includes(symbol)) {
         if (price === null || price === undefined || isNaN(price)) continue;
         let setups = computeQuantStrategies(dates, o, c, h, l, v, idx);
@@ -254,9 +270,7 @@ async function runQuantEngine(client) {
         // until the broad market itself stabilizes (too many bears in control
         // to trust a bottom-reversal signal in an individual name).
         if (marketRegime === "weak") setups = setups.filter((s) => s.bucket === "uptrend");
-        const alreadyOpenStrategies = new Set(openCampaignsForSymbol.filter((c) => c.status === "open").map((c) => c.strategy));
         for (const setup of setups) {
-          if (alreadyOpenStrategies.has(setup.strategy)) continue; // 同一个策略已经在持仓中，不重复开一笔一样的
           const shares = Math.floor(ENTRY_SIZE_USD / price);
           if (shares > 0 && cash >= price * shares) {
             const newCampaign = {
@@ -273,6 +287,7 @@ async function runQuantEngine(client) {
               plannedStop: setup.stop,
               plannedTarget: setup.target,
               plannedTarget2: setup.target2 || null,
+              stopAfterTarget1: setup.stopAfterTarget1 || null,
               trailAnchorPeriod: setup.trailAnchorPeriod || 50,
               dynamicStop: !!setup.dynamicStop,
               noTrailAfterTarget: !!setup.noTrailAfterTarget,
