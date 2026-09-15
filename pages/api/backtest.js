@@ -188,8 +188,17 @@ export default async function handler(req, res) {
     // 仍未分出胜负的持仓（stillOpen）不计入胜率/收益统计——它现在的浮盈浮亏
     // 不是一笔已经结束的交易，混进胜率里会失真。展示层面（trades.slice(-30)）
     // 仍然会看到它，标注着"仍持仓"，但汇总数字只算已经真正分出胜负的交易。
+    //
+    // 这里额外把stillOpen那部分的浮盈浮亏单独加总出来（openPositionsUnrealizedPnlDollar）
+    // ——均线反转上穿/W底反转/圆弧底反转都没有60天持有期上限了，很容易出现
+    // 大量仓位一直挂着不平仓，它们的浮盈完全不会算进totalPnlDollar。如果
+    // 只看totalPnlDollar，两次跑同一个候选池可能因为"这次多了几笔还没解决
+    // 的浮盈仓位"而看起来差很多，容易被误以为是策略逻辑变差了——加上这个
+    // 字段之后，"总数字掉了"和"钱去哪了（还在浮盈里，没消失）"能分清楚。
     const resolvedTrades = trades.filter((t) => !t.stillOpen);
-    const openPositionsCount = trades.length - resolvedTrades.length;
+    const openTrades = trades.filter((t) => t.stillOpen);
+    const openPositionsCount = openTrades.length;
+    const openPositionsUnrealizedPnlDollar = openTrades.reduce((a, t) => a + t.pnlDollar, 0);
     const wins = resolvedTrades.filter((t) => t.win).length;
     const winRate = resolvedTrades.length ? (wins / resolvedTrades.length) * 100 : 0;
     const avgReturn = resolvedTrades.length ? resolvedTrades.reduce((a, t) => a + t.returnPct, 0) / resolvedTrades.length : 0;
@@ -215,6 +224,7 @@ export default async function handler(req, res) {
       summary: {
         count: resolvedTrades.length,
         openPositions: openPositionsCount,
+        openPositionsUnrealizedPnlDollar,
         wins,
         winRate,
         avgReturn,
@@ -223,6 +233,7 @@ export default async function handler(req, res) {
         avgLoss,
         startingCapital: STARTING_CAPITAL,
         totalPnlDollar,
+        totalPnlDollarIncludingOpen: totalPnlDollar + openPositionsUnrealizedPnlDollar,
         endingCapital: STARTING_CAPITAL + totalPnlDollar,
         avgWinDollar,
         avgLossDollar,
