@@ -46,6 +46,7 @@ function backtestSymbol(dates, o, c, h, l, v, strategyFilter, regimeByDate) {
   const avgVol20Series = rollingAvg(v, 20);
   const trades = [];
   const open = {}; // strategy name -> position, at most one open position per (symbol, strategy) since backtestSymbol is already scoped to a single symbol
+  const lastEntryIdxByStrategy = {}; // 冷却期用——跟实盘同一套规则，记的是"最近一次开仓是哪天"，不管那笔后来有没有平仓
 
   function closePosition(pos, exitIdx, exitPrice, exitReason, stillOpen) {
     pos.legs.push({ idx: exitIdx, price: exitPrice, shares: pos.sharesRemaining, type: "final" });
@@ -145,6 +146,14 @@ function backtestSymbol(dates, o, c, h, l, v, strategyFilter, regimeByDate) {
     // +一笔加仓），超过2笔就不再开新的，等其中一笔平仓腾出位置。不同策略
     // 之间互不影响 ----
     const MAX_CONCURRENT_PER_STRATEGY = 2;
+    // 冷却期——同一支票同一个策略，不管上一笔是开着还是已经平仓，
+    // MIN_DAYS_BETWEEN_ENTRIES个交易日内不再开新的一笔。这条本来是为了修
+    // 实盘那个"同一天被反复调用导致重复开仓"的bug加的，但对回测同样有意义：
+    // W底/圆弧底的颈线组合很多，同一段缓慢爬升的基础结构，几乎每隔几天就能
+    // 凑出一个"技术上全新"的左底/右底/颈线组合，各自都判定成"新鲜突破"——
+    // 一个人看图不会觉得这是好几次独立机会，是同一次机会被反复计数。这也是
+    // 候选池总信号数从几百暴涨到3899的主要原因之一。
+    const MIN_DAYS_BETWEEN_ENTRIES = 5;
     let setups = computeQuantStrategies(dates, o, c, h, l, v, idx);
     if (strategyFilter) setups = setups.filter((s) => s.strategy === strategyFilter);
     // 跟实盘同一套大盘环境过滤：SPY弱势时（收盘在自己50日均线下方）只放行
@@ -159,9 +168,12 @@ function backtestSymbol(dates, o, c, h, l, v, strategyFilter, regimeByDate) {
     for (const s of setups) {
       const currentCount = (open[s.strategy] || []).length;
       if (currentCount >= MAX_CONCURRENT_PER_STRATEGY) continue; // 这个策略在这支票上已经有2笔了，不再加
+      const lastEntryIdx = lastEntryIdxByStrategy[s.strategy];
+      if (lastEntryIdx !== undefined && idx - lastEntryIdx < MIN_DAYS_BETWEEN_ENTRIES) continue; // 冷却期内，同一个理由不重复开仓
       const shares = Math.floor(ENTRY_SIZE_USD / price) || 0;
       if (shares <= 0) continue;
       if (!open[s.strategy]) open[s.strategy] = [];
+      lastEntryIdxByStrategy[s.strategy] = idx;
       open[s.strategy].push({
         strategy: s.strategy,
         bucket: s.bucket,
