@@ -710,7 +710,7 @@ function StrategyCheatSheet() {
     <div>
       <div className="watchlistHeader"><span>策略速查表</span></div>
       <div className="note" style={{ marginBottom: 10 }}>
-        所有策略的目标价逻辑统一：优先用现价上方最近的未回补缺口当目标1（比数学测量目标更近才采用），第二个未回补缺口或52周最高价当目标2（哪个更近用哪个）。开仓统一固定约$1000，触发前还要过两道关：①盈亏比至少1:1.5，不够直接不开仓；②大盘环境（SPY是否站上50日均线）偏弱时，只放行"上升趋势"类策略，暂停"下降趋势反转"类策略。<b>例外：均线反转上穿（A1/A2）目标1固定为买入价+20%；W底反转（E）、圆弧底反转（F）目标1按买入价+止损距离×1.5反推。这三个策略的目标1都不是缺口测算出来的，盈亏比在这里不是"算出来再检查"的过滤条件，而是用来"决定目标价设多远"的工具，所以都不参与全局盈亏比门槛；目标1到了减仓一半，剩下一半没有目标2，持有到止损位被跌破为止</b>（W底/圆弧底是固定止损，不随时间变化，命中目标1减仓后会从原始止损抬到颈线与目标1的中间点，不再是命中目标1之后就一直用最早那个止损；均线反转上穿的止损是每天重算的均线）。所有策略只要是"跌破均线"类型的止损（均线反转上穿从第一天起的动态止损、以及VCP/平台突破/杯柄止盈过一次后剩余仓位的移动止损），统一遵循：跌破当天不立即离场，等第二天收盘确认还在线下方才清仓；例外是跌破当天本身是放量大阴线（收盘比开盘跌超7%且量≥20日均量1.5倍），判定严重走坏，当天直接离场。固定价位的止损（VCP/平台突破/杯柄在止盈之前的止损、以及W底/圆弧底全程的止损）不受此规则影响，跌破当天照常离场。<b>同一支股票、同一个策略最多允许同时并存2笔仓位</b>（一笔初始+一笔加仓）——每次触发都是在不同的价格结构上独立成立的，不会因为已经有一笔同策略仓位在持仓就跳过新触发的信号；但超过2笔之后就不再开新的，等其中一笔平仓腾出位置（之前的设计是"一个策略一个仓位"，导致抓住一次大行情之后这支票在这个策略上就长期锁死；改成完全不设上限后，又出现过一支票同一策略同时堆了80多笔仓位的极端情况，不符合实际交易行为，所以定在2笔）。回测现在也是按这套逐日模拟的：同一支票同一策略最多2笔仓位各自独立管理，目标1命中是真的减半仓、剩下一半继续持有，不是简化成一次性全部平仓——和实盘的记账方式一致，不再是"哪个先到算哪个"的简化模型；均线反转上穿/W底反转/圆弧底反转都没有60个交易日的人为持有期上限，扫到数据结尾为止。
+        所有策略的目标价逻辑统一：优先用现价上方最近的未回补缺口当目标1（比数学测量目标更近才采用），第二个未回补缺口或52周最高价当目标2（哪个更近用哪个）。开仓统一固定约$1000，触发前还要过两道关：①盈亏比至少1:1.5，不够直接不开仓；②大盘环境（SPY是否站上50日均线）偏弱时，只放行"上升趋势"类策略，暂停"下降趋势反转"类策略。<b>例外：均线反转上穿（A1/A2）目标1固定为买入价+20%；W底反转（E）、圆弧底反转（F）目标1按买入价+止损距离×1.5反推。这三个策略的目标1都不是缺口测算出来的，盈亏比在这里不是"算出来再检查"的过滤条件，而是用来"决定目标价设多远"的工具，所以都不参与全局盈亏比门槛；目标1到了减仓一半，剩下一半没有目标2，持有到止损位被跌破为止</b>（W底/圆弧底是固定止损，不随时间变化，命中目标1减仓后会从原始止损抬到颈线与目标1的中间点，不再是命中目标1之后就一直用最早那个止损；均线反转上穿的止损是每天重算的均线）。所有策略只要是"跌破均线"类型的止损（均线反转上穿从第一天起的动态止损、以及VCP/平台突破/杯柄止盈过一次后剩余仓位的移动止损），统一遵循：跌破当天不立即离场，等第二天收盘确认还在线下方才清仓；例外是跌破当天本身是放量大阴线（收盘比开盘跌超7%且量≥20日均量1.5倍），判定严重走坏，当天直接离场。固定价位的止损（VCP/平台突破/杯柄在止盈之前的止损、以及W底/圆弧底全程的止损）不受此规则影响，跌破当天照常离场。<b>同一支股票、同一个策略最多允许同时并存2笔仓位</b>（一笔初始+一笔加仓）——每次触发都是在不同的价格结构上独立成立的，不会因为已经有一笔同策略仓位在持仓就跳过新触发的信号；但超过2笔之后就不再开新的，等其中一笔平仓腾出位置（之前的设计是"一个策略一个仓位"，导致抓住一次大行情之后这支票在这个策略上就长期锁死；改成完全不设上限后，又出现过一支票同一策略同时堆了80多笔仓位的极端情况，不符合实际交易行为，所以定在2笔）。<b>同一支股票、同一个策略，不管上一笔是开着还是已经平仓，5个交易日内不会再开新的一笔</b>——这是修一个真实发现的bug：这套引擎本来假设一天只跑一次，但只要接口在同一天被调用了不止一次（cron意外多跑或手动测试点了好几次），"今日收盘价上穿均线"这个判断结果不变，之前只靠"最多2笔并存"限制，挡不住"开一笔→当天被止损→又开一笔"这种同一个理由被反复当新信号处理的情况；对回测也有意义，W底/圆弧底的颈线组合很多，同一段缓慢爬升的基础结构几乎每隔几天就能凑出一个"技术上全新"的左底/右底/颈线组合，一个人看图不会觉得这是好几次独立机会。回测现在也是按这套逐日模拟的：同一支票同一策略最多2笔仓位、5个交易日冷却期，各自独立管理，目标1命中是真的减半仓、剩下一半继续持有，不是简化成一次性全部平仓——和实盘的记账方式一致，不再是"哪个先到算哪个"的简化模型；均线反转上穿/W底反转/圆弧底反转都没有60个交易日的人为持有期上限，扫到数据结尾为止。
       </div>
       {STRATEGY_CHEAT_SHEET.map((group) => (
         <div key={group.bucket} style={{ marginBottom: 14 }}>
@@ -1007,6 +1007,44 @@ function BacktestPanel({ currentSymbol }) {
 function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital, onReset, onDeleteCampaign, quantStatus, currentSymbol, onToggleList, lang }) {
   const [filter, setFilter] = useState("open");
   const [showAll, setShowAll] = useState(false);
+  const [replayDate, setReplayDate] = useState("2026-09-01");
+  const [replaying, setReplaying] = useState(false);
+  const [replayProgress, setReplayProgress] = useState("");
+
+  // 从固定起始日清空并回放——每次push完策略更新后用这个，而不是简单清空。
+  // 先清空账户，再按真实交易日历（用SPY的日期序列当日历）从起始日一天一天
+  // 调replayDay，把整段历史用当前代码重新模拟一遍。前端一天一天调，不是让
+  // 服务器一次性跑完，避免单次请求超过Vercel的60秒上限。
+  async function runReplay() {
+    if (!replayDate) return;
+    if (!confirm(`将清空当前所有持仓/交易记录，并从 ${replayDate} 到今天用当前策略逻辑重新模拟一遍。确定继续吗？`)) return;
+    setReplaying(true);
+    setReplayProgress("正在清空账户...");
+    try {
+      await fetch("/api/quant", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "reset" }) });
+      setReplayProgress("正在获取交易日历...");
+      const calRes = await fetch(`/api/analyze?symbol=SPY`);
+      const calData = await calRes.json();
+      const allDates = (calData?.chart?.dates || []).map((d) => d.slice(0, 10));
+      const tradingDays = allDates.filter((d) => d >= replayDate);
+      if (tradingDays.length === 0) {
+        setReplayProgress("起始日之后没有可用的交易日数据，回放中止。");
+        setReplaying(false);
+        return;
+      }
+      for (let i = 0; i < tradingDays.length; i++) {
+        const d = tradingDays[i];
+        setReplayProgress(`回放中：${d}（${i + 1}/${tradingDays.length}）`);
+        await fetch("/api/quant", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "replayDay", date: d }) });
+      }
+      setReplayProgress(`回放完成，共处理 ${tradingDays.length} 个交易日。`);
+      onRefresh();
+    } catch (e) {
+      setReplayProgress("回放出错：" + e.message);
+    } finally {
+      setReplaying(false);
+    }
+  }
 
   if (!quant) return <div className="section"><div className="note">加载中或未配置数据库...</div></div>;
 
@@ -1074,6 +1112,16 @@ function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital,
         <button className="wlSmallBtn" style={{ marginTop: 10, marginLeft: 8, color: "var(--down)", borderColor: "var(--down)" }} onClick={onReset}>清空重置账户</button>
         {quantStatus && <div className="note">{quantStatus}</div>}
         <div className="note">初始模拟资金 $10,000（可调整），策略引擎固定按每笔$1000开仓，到目标价减半仓（约$500），用真实延迟行情跑，不是真钱。当天开的仓，止盈类逻辑至少要等到下一个交易日才会生效（止损例外，随时可能触发）。</div>
+
+        <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--border)" }}>
+          <div style={{ fontWeight: 600, marginBottom: 6 }}>清空并从固定起始日回放</div>
+          <div className="note">每次push完策略更新后用这个，而不是上面简单的"清空重置账户"——它会清空当前账户，再按真实交易日历从你指定的起始日一天天重新模拟到今天，用的是<b>现在这版</b>策略逻辑。这样每次比较版本表现，起点都是同一天、同一段真实行情，不会因为"这次重置得早/晚"而不公平。候选池用的是现在这一刻的名单（当作这些票从起始日起就一直在池子里）。</div>
+          <div style={{ display: "flex", gap: 8, marginTop: 8, alignItems: "center" }}>
+            <input type="date" value={replayDate} onChange={(e) => setReplayDate(e.target.value)} disabled={replaying} style={{ background: "var(--panel2)", border: "1px solid var(--border)", color: "var(--text)", borderRadius: 6, padding: "6px 8px" }} />
+            <button className="wlSmallBtn" disabled={replaying} onClick={runReplay}>{replaying ? "回放中..." : "清空并回放"}</button>
+          </div>
+          {replayProgress && <div className="note" style={{ marginTop: 6 }}>{replayProgress}</div>}
+        </div>
       </div>
 
       {Object.keys(versionStats).length > 0 && (
