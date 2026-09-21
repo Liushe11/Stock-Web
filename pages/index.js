@@ -1032,12 +1032,28 @@ function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital,
         setReplaying(false);
         return;
       }
+      let totalEntries = 0;
+      let totalExits = 0;
+      const dayErrors = [];
       for (let i = 0; i < tradingDays.length; i++) {
         const d = tradingDays[i];
-        setReplayProgress(`回放中：${d}（${i + 1}/${tradingDays.length}）`);
-        await fetch("/api/quant", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "replayDay", date: d }) });
+        setReplayProgress(`回放中：${d}（${i + 1}/${tradingDays.length}）· 已开仓${totalEntries}笔`);
+        const dayRes = await fetch("/api/quant", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "replayDay", date: d }) });
+        const dayData = await dayRes.json();
+        // 把每天的结果摊开记下来——不是黑箱跑完才知道结果，出问题能立刻定位是哪天
+        if (!dayData.ok) {
+          dayErrors.push(`${d}: ${dayData.error || "未知错误"}`);
+        } else {
+          const entries = (dayData.executed || []).filter((r) => r.action === "entry").length;
+          const exits = (dayData.executed || []).filter((r) => r.action !== "entry").length;
+          totalEntries += entries;
+          totalExits += exits;
+          if (dayData.symbolErrors && dayData.symbolErrors.length) {
+            dayErrors.push(`${d}: ${dayData.symbolErrors.length}支股票处理出错（如 ${dayData.symbolErrors[0].symbol}: ${dayData.symbolErrors[0].error}）`);
+          }
+        }
       }
-      setReplayProgress(`回放完成，共处理 ${tradingDays.length} 个交易日。`);
+      setReplayProgress(`回放完成，共处理 ${tradingDays.length} 个交易日，开仓${totalEntries}笔、平仓/减仓动作${totalExits}笔。${dayErrors.length ? `有${dayErrors.length}天出现问题：${dayErrors.slice(0, 3).join("；")}` : ""}`);
       onRefresh();
     } catch (e) {
       setReplayProgress("回放出错：" + e.message);
