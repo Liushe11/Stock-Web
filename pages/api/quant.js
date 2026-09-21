@@ -1,4 +1,7 @@
 const { getClient } = require("../../lib/store");
+const { runQuantEngine } = require("../../lib/quantEngine");
+
+export const config = { maxDuration: 60 }; // replayDay fetches every candidate-pool symbol just like the daily cron does, needs the same headroom
 
 const DEFAULT_CAPITAL = 10000;
 
@@ -23,6 +26,21 @@ export default async function handler(req, res) {
       campaigns: campaignsRaw ? JSON.parse(campaignsRaw) : [],
       list: listRaw ? JSON.parse(listRaw) : [],
     });
+  }
+
+  // 从固定起始日回放——把引擎当成"那天"重新跑一遍，用于push完新策略代码后
+  // 重建整段实盘历史。前端按真实交易日历一天一天调用这个action（不是服务器
+  // 一次性跑完，避免单次请求超时），每次只处理一天，累加到quant:campaigns/
+  // quant:cash上。调用前端会先调用reset清空账户，再从起始日循环调到今天。
+  if (req.method === "POST" && req.body?.action === "replayDay") {
+    const date = (req.body.date || "").toString().trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ error: "date required, format YYYY-MM-DD" });
+    try {
+      const result = await runQuantEngine(client, date);
+      return res.status(200).json({ ok: true, date, ...result });
+    } catch (e) {
+      return res.status(200).json({ ok: false, date, error: e.message });
+    }
   }
 
   // adjust capital: deposit or withdraw simulated cash
