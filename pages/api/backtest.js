@@ -46,7 +46,7 @@ function backtestSymbol(dates, o, c, h, l, v, strategyFilter, regimeByDate) {
   const avgVol20Series = rollingAvg(v, 20);
   const trades = [];
   const open = {}; // strategy name -> position, at most one open position per (symbol, strategy) since backtestSymbol is already scoped to a single symbol
-  const lastEntryIdxByStrategy = {}; // 冷却期用——跟实盘同一套规则，记的是"最近一次开仓是哪天"，不管那笔后来有没有平仓
+  const lastEntryByStrategy = {}; // strategy -> {idx, buy} —— 冷却期用，跟实盘同一套规则，记的是"最近一次开仓是哪天、什么价位"，不管那笔后来有没有平仓
 
   function closePosition(pos, exitIdx, exitPrice, exitReason, stillOpen) {
     pos.legs.push({ idx: exitIdx, price: exitPrice, shares: pos.sharesRemaining, type: "final" });
@@ -146,14 +146,15 @@ function backtestSymbol(dates, o, c, h, l, v, strategyFilter, regimeByDate) {
     // +一笔加仓），超过2笔就不再开新的，等其中一笔平仓腾出位置。不同策略
     // 之间互不影响 ----
     const MAX_CONCURRENT_PER_STRATEGY = 2;
-    // 冷却期——同一支票同一个策略，不管上一笔是开着还是已经平仓，
-    // MIN_DAYS_BETWEEN_ENTRIES个交易日内不再开新的一笔。这条本来是为了修
-    // 实盘那个"同一天被反复调用导致重复开仓"的bug加的，但对回测同样有意义：
-    // W底/圆弧底的颈线组合很多，同一段缓慢爬升的基础结构，几乎每隔几天就能
-    // 凑出一个"技术上全新"的左底/右底/颈线组合，各自都判定成"新鲜突破"——
-    // 一个人看图不会觉得这是好几次独立机会，是同一次机会被反复计数。这也是
-    // 候选池总信号数从几百暴涨到3899的主要原因之一。
-    const MIN_DAYS_BETWEEN_ENTRIES = 5;
+    // 冷却期——不是纯粹按天数。同一支票同一策略，天数够短（同一天）一定挡
+    // 住（防的是同一天被反复计算出一样的结果）；天数在窗口内但超过0，只有
+    // 新信号的买入价跟上一笔买入价足够接近（同一个价位附近，像是同一个
+    // 结构在反复触发——比如W底的候选组合很多，同一段缓慢爬升的基础结构，
+    // 几乎每隔几天就能凑出一个"技术上全新"的左底/右底/颈线组合）才挡；
+    // 价位差得够多（比如10/15出现的是从7/1开始的一个大得多的W底，颈线
+    // 完全不是一个价位），说明是真的不同结构，不管隔了几天都该放行。
+    const COOLDOWN_WINDOW_DAYS = 10; // 超过这个天数，不管价位多接近都不再当"同一个理由"
+    const SAME_LEVEL_PCT = 0.05; // 买入价差在5%以内，算"同一个价位"
     let setups = computeQuantStrategies(dates, o, c, h, l, v, idx);
     if (strategyFilter) setups = setups.filter((s) => s.strategy === strategyFilter);
     // 跟实盘同一套大盘环境过滤：SPY弱势时（收盘在自己50日均线下方）只放行
@@ -168,12 +169,16 @@ function backtestSymbol(dates, o, c, h, l, v, strategyFilter, regimeByDate) {
     for (const s of setups) {
       const currentCount = (open[s.strategy] || []).length;
       if (currentCount >= MAX_CONCURRENT_PER_STRATEGY) continue; // 这个策略在这支票上已经有2笔了，不再加
-      const lastEntryIdx = lastEntryIdxByStrategy[s.strategy];
-      if (lastEntryIdx !== undefined && idx - lastEntryIdx < MIN_DAYS_BETWEEN_ENTRIES) continue; // 冷却期内，同一个理由不重复开仓
+      const lastEntry = lastEntryByStrategy[s.strategy];
+      if (lastEntry) {
+        const daysSince = idx - lastEntry.idx;
+        const samePriceLevel = Math.abs(s.buy - lastEntry.buy) / lastEntry.buy < SAME_LEVEL_PCT;
+        if (daysSince <= 0 || (daysSince < COOLDOWN_WINDOW_DAYS && samePriceLevel)) continue; // 同一天，或者窗口内且价位跟上一笔太接近——当成同一个理由，不重复开
+      }
       const shares = Math.floor(ENTRY_SIZE_USD / price) || 0;
       if (shares <= 0) continue;
       if (!open[s.strategy]) open[s.strategy] = [];
-      lastEntryIdxByStrategy[s.strategy] = idx;
+      lastEntryByStrategy[s.strategy] = { idx, buy: s.buy };
       open[s.strategy].push({
         strategy: s.strategy,
         bucket: s.bucket,
