@@ -1,6 +1,16 @@
 import { useEffect, useRef, useState, forwardRef, useImperativeHandle } from "react";
 import Head from "next/head";
 
+// ---- i18n：设备本地记住的中英文切换，不依赖登录 ----
+// 用法：tr(lang, "中文原文", "English text") —— 直接在调用点写两种语言，
+// 不用单独维护一个key字典再去对应，改文案的时候两个语言挨在一起改不容易漏。
+// 这一批先覆盖：导航、各tab的section标题/按钮/常见行标签/状态词。
+// 暂不包含：后端生成的策略触发原因这类长句（reason字段，中文，还没翻）、
+// 策略速查表的大段说明文字——这两块文字量大且很多是动态拼接的，留到下一批。
+function tr(lang, zh, en) {
+  return lang === "en" ? en : zh;
+}
+
 function fmt(n, d = 2) {
   if (n === null || n === undefined || isNaN(n)) return "—";
   return Number(n).toFixed(d);
@@ -34,9 +44,9 @@ function fmtDateTime(iso) {
 }
 
 const TABS = [
-  { key: "long", label: "长线" },
-  { key: "swing", label: "中短线" },
-  { key: "day", label: "Day Trade" },
+  { key: "long", label: { zh: "长线", en: "Long-term" } },
+  { key: "swing", label: { zh: "中短线", en: "Swing" } },
+  { key: "day", label: { zh: "Day Trade", en: "Day Trade" } },
 ];
 
 async function loadWatchlistServer() {
@@ -484,7 +494,7 @@ function computeLots(txns) {
   return buys.filter((b) => b.remaining > 0.0001);
 }
 
-function AnalysisTab({ data, tf, summary, txnForm, setTxnForm, onAdd, onDelete, txnStatus, chartMode, setChartMode }) {
+function AnalysisTab({ data, tf, summary, txnForm, setTxnForm, onAdd, onDelete, txnStatus, chartMode, setChartMode, lang }) {
   const price = data.price;
   const { txns, shares, avgCost, realizedPnl } = summary;
   const unrealizedPnl = avgCost !== null ? (price - avgCost) * shares : null;
@@ -700,7 +710,7 @@ function StrategyCheatSheet() {
     <div>
       <div className="watchlistHeader"><span>策略速查表</span></div>
       <div className="note" style={{ marginBottom: 10 }}>
-        所有策略的目标价逻辑统一：优先用现价上方最近的未回补缺口当目标1（比数学测量目标更近才采用），第二个未回补缺口或52周最高价当目标2（哪个更近用哪个）。开仓统一固定约$1000，触发前还要过两道关：①盈亏比至少1:1.5，不够直接不开仓；②大盘环境（SPY是否站上50日均线）偏弱时，只放行"上升趋势"类策略，暂停"下降趋势反转"类策略。<b>例外：均线反转上穿（A1/A2）目标1固定为买入价+20%；W底反转（E）、圆弧底反转（F）目标1按买入价+止损距离×1.5反推。这三个策略的目标1都不是缺口测算出来的，盈亏比在这里不是"算出来再检查"的过滤条件，而是用来"决定目标价设多远"的工具，所以都不参与全局盈亏比门槛；目标1到了减仓一半，剩下一半没有目标2，持有到止损位被跌破为止</b>（W底/圆弧底是固定止损，不随时间变化，命中目标1减仓后会从原始止损抬到颈线与目标1的中间点，不再是命中目标1之后就一直用最早那个止损；均线反转上穿的止损是每天重算的均线）。所有策略只要是"跌破均线"类型的止损（均线反转上穿从第一天起的动态止损、以及VCP/平台突破/杯柄止盈过一次后剩余仓位的移动止损），统一遵循：跌破当天不立即离场，等第二天收盘确认还在线下方才清仓；例外是跌破当天本身是放量大阴线（收盘比开盘跌超7%且量≥20日均量1.5倍），判定严重走坏，当天直接离场。固定价位的止损（VCP/平台突破/杯柄在止盈之前的止损、以及W底/圆弧底全程的止损）不受此规则影响，跌破当天照常离场。<b>同一支股票、同一个策略也可以同时持有多笔仓位</b>——每次触发都是在不同的价格结构上独立成立的，不会因为已经有一笔同策略仓位在持仓就跳过新触发的信号（之前的设计是"一个策略一个仓位"，导致抓住一次大行情之后这支票在这个策略上就长期锁死，看不到后续新的触发）。回测现在也是按这套逐日模拟的：仓位数量不设上限，同一支票同一策略的多笔仓位各自独立管理，目标1命中是真的减半仓、剩下一半继续持有，不是简化成一次性全部平仓——和实盘的记账方式一致，不再是"哪个先到算哪个"的简化模型；均线反转上穿/W底反转/圆弧底反转都没有60个交易日的人为持有期上限，扫到数据结尾为止。
+        所有策略的目标价逻辑统一：优先用现价上方最近的未回补缺口当目标1（比数学测量目标更近才采用），第二个未回补缺口或52周最高价当目标2（哪个更近用哪个）。开仓统一固定约$1000，触发前还要过两道关：①盈亏比至少1:1.5，不够直接不开仓；②大盘环境（SPY是否站上50日均线）偏弱时，只放行"上升趋势"类策略，暂停"下降趋势反转"类策略。<b>例外：均线反转上穿（A1/A2）目标1固定为买入价+20%；W底反转（E）、圆弧底反转（F）目标1按买入价+止损距离×1.5反推。这三个策略的目标1都不是缺口测算出来的，盈亏比在这里不是"算出来再检查"的过滤条件，而是用来"决定目标价设多远"的工具，所以都不参与全局盈亏比门槛；目标1到了减仓一半，剩下一半没有目标2，持有到止损位被跌破为止</b>（W底/圆弧底是固定止损，不随时间变化，命中目标1减仓后会从原始止损抬到颈线与目标1的中间点，不再是命中目标1之后就一直用最早那个止损；均线反转上穿的止损是每天重算的均线）。所有策略只要是"跌破均线"类型的止损（均线反转上穿从第一天起的动态止损、以及VCP/平台突破/杯柄止盈过一次后剩余仓位的移动止损），统一遵循：跌破当天不立即离场，等第二天收盘确认还在线下方才清仓；例外是跌破当天本身是放量大阴线（收盘比开盘跌超7%且量≥20日均量1.5倍），判定严重走坏，当天直接离场。固定价位的止损（VCP/平台突破/杯柄在止盈之前的止损、以及W底/圆弧底全程的止损）不受此规则影响，跌破当天照常离场。<b>同一支股票、同一个策略最多允许同时并存2笔仓位</b>（一笔初始+一笔加仓）——每次触发都是在不同的价格结构上独立成立的，不会因为已经有一笔同策略仓位在持仓就跳过新触发的信号；但超过2笔之后就不再开新的，等其中一笔平仓腾出位置（之前的设计是"一个策略一个仓位"，导致抓住一次大行情之后这支票在这个策略上就长期锁死；改成完全不设上限后，又出现过一支票同一策略同时堆了80多笔仓位的极端情况，不符合实际交易行为，所以定在2笔）。回测现在也是按这套逐日模拟的：同一支票同一策略最多2笔仓位各自独立管理，目标1命中是真的减半仓、剩下一半继续持有，不是简化成一次性全部平仓——和实盘的记账方式一致，不再是"哪个先到算哪个"的简化模型；均线反转上穿/W底反转/圆弧底反转都没有60个交易日的人为持有期上限，扫到数据结尾为止。
       </div>
       {STRATEGY_CHEAT_SHEET.map((group) => (
         <div key={group.bucket} style={{ marginBottom: 14 }}>
@@ -965,12 +975,23 @@ function BacktestPanel({ currentSymbol }) {
                   <div className="v">{fmt((s.wins / s.count) * 100, 0)}%（{s.wins}/{s.count}）</div>
                 </div>
               ))}
+              {result.byRegime && Object.keys(result.byRegime).length > 1 && (
+                <>
+                  <div className="colHead" style={{ marginTop: 10 }}>按开仓当天大盘环境拆分（SPY是否站上自己的50日均线）</div>
+                  {Object.entries(result.byRegime).map(([regime, s]) => (
+                    <div key={regime} className="row">
+                      <div className="k">{regime === "healthy" ? "SPY健康时开仓" : regime === "weak" ? "SPY偏弱时开仓" : "环境未知"}</div>
+                      <div className="v">{fmt((s.wins / s.count) * 100, 0)}%（{s.wins}/{s.count}）</div>
+                    </div>
+                  ))}
+                </>
+              )}
               <div className="colHead" style={{ marginTop: 10 }}>最近{result.trades.length}笔明细</div>
               {result.trades.slice().reverse().map((t, i) => {
                 const conf = confluenceCount(t);
                 return (
                   <div key={i} className="row">
-                    <div className="k">{conf && <span className="confluenceBadge">{conf.stars} {conf.label}</span>}{t.entryDate} {t.strategy} → {t.exitDate}（{t.exitReason}）</div>
+                    <div className="k">{conf && <span className="confluenceBadge">{conf.stars} {conf.label}</span>}{t.marketRegimeAtEntry === "weak" && <span className="confluenceBadge" style={{ background: "rgba(220,60,60,.15)", color: "var(--down)", borderColor: "rgba(220,60,60,.4)" }}>SPY弱势时开仓</span>}{t.entryDate} {t.strategy} → {t.exitDate}（{t.exitReason}）</div>
                     <div className="v"><span className={t.win ? "up" : "down"}>{fmtPct(t.returnPct)} · ${fmt(t.pnlDollar)}</span></div>
                   </div>
                 );
@@ -983,7 +1004,7 @@ function BacktestPanel({ currentSymbol }) {
   );
 }
 
-function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital, onReset, onDeleteCampaign, quantStatus, currentSymbol, onToggleList }) {
+function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital, onReset, onDeleteCampaign, quantStatus, currentSymbol, onToggleList, lang }) {
   const [filter, setFilter] = useState("open");
   const [showAll, setShowAll] = useState(false);
 
@@ -1155,6 +1176,17 @@ function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital,
 }
 
 export default function Home() {
+  const [lang, setLang] = useState("zh");
+  useEffect(() => {
+    const saved = typeof window !== "undefined" ? window.localStorage.getItem("lang") : null;
+    if (saved === "en" || saved === "zh") setLang(saved);
+  }, []);
+  function toggleLang() {
+    const next = lang === "zh" ? "en" : "zh";
+    setLang(next);
+    if (typeof window !== "undefined") window.localStorage.setItem("lang", next);
+  }
+
   const [symbolInput, setSymbolInput] = useState("");
   const [recent, setRecent] = useState([]);
   const [status, setStatus] = useState("输入股票代码开始分析（数据延迟约几分钟到十几分钟，非逐笔实时）");
@@ -1491,17 +1523,18 @@ export default function Home() {
       <Head><title>股票量价分析终端</title></Head>
       <header>
         <button className="hamburgerBtn" onClick={() => setDrawerOpen(true)} aria-label="菜单">☰</button>
-        <h1>量价分析终端 · US</h1>
-        <div className="clock">{clock} (本地)</div>
+        <h1>{tr(lang, "量价分析终端 · US", "Price/Volume Terminal · US")}</h1>
+        <button className="langToggleBtn" onClick={toggleLang} aria-label="Toggle language">{lang === "zh" ? "EN" : "中"}</button>
+        <div className="clock">{clock} ({tr(lang, "本地", "local")})</div>
       </header>
 
       {drawerOpen && (
         <div className="drawerOverlay" onClick={() => setDrawerOpen(false)}>
           <div className="drawer" onClick={(e) => e.stopPropagation()}>
             <div className="drawerTabs">
-              <button className={drawerTab === "watchlist" ? "active" : ""} onClick={() => setDrawerTab("watchlist")}>自选股</button>
-              <button className={drawerTab === "quant" ? "active" : ""} onClick={() => setDrawerTab("quant")}>量化候选池</button>
-              <button className={drawerTab === "alerts" ? "active" : ""} onClick={() => setDrawerTab("alerts")}>预警提醒</button>
+              <button className={drawerTab === "watchlist" ? "active" : ""} onClick={() => setDrawerTab("watchlist")}>{tr(lang, "自选股", "Watchlist")}</button>
+              <button className={drawerTab === "quant" ? "active" : ""} onClick={() => setDrawerTab("quant")}>{tr(lang, "量化候选池", "Quant Pool")}</button>
+              <button className={drawerTab === "alerts" ? "active" : ""} onClick={() => setDrawerTab("alerts")}>{tr(lang, "预警提醒", "Alerts")}</button>
               <button className={drawerTab === "cheatsheet" ? "active" : ""} onClick={() => setDrawerTab("cheatsheet")}>策略手册</button>
               <button className="drawerClose" onClick={() => setDrawerOpen(false)}>✕</button>
             </div>
@@ -1642,13 +1675,13 @@ export default function Home() {
           {askClaudeStatus && <div className="note" style={{ marginBottom: 10 }}>{askClaudeStatus}</div>}
 
           <div className="mainTabs">
-            <button className={mainTab === "basic" ? "active" : ""} onClick={() => setMainTab("basic")}>基础</button>
-            <button className={mainTab === "analysis" ? "active" : ""} onClick={() => setMainTab("analysis")}>分析（持仓）</button>
-            <button className={mainTab === "quant" ? "active" : ""} onClick={() => setMainTab("quant")}>模拟量化</button>
+            <button className={mainTab === "basic" ? "active" : ""} onClick={() => setMainTab("basic")}>{tr(lang, "基础", "Basics")}</button>
+            <button className={mainTab === "analysis" ? "active" : ""} onClick={() => setMainTab("analysis")}>{tr(lang, "分析（持仓）", "Positions")}</button>
+            <button className={mainTab === "quant" ? "active" : ""} onClick={() => setMainTab("quant")}>{tr(lang, "模拟量化", "Quant Sim")}</button>
           </div>
 
           {mainTab === "quant" ? (
-            <QuantTab quant={quant} quantPrices={quantPrices} quantCharts={quantCharts} onRefresh={loadQuant} onAdjustCapital={adjustQuantCapital} onReset={resetQuantAccount} onDeleteCampaign={deleteQuantCampaign} quantStatus={quantStatus} currentSymbol={data.symbol} onToggleList={toggleQuantList} />
+            <QuantTab quant={quant} quantPrices={quantPrices} quantCharts={quantCharts} onRefresh={loadQuant} onAdjustCapital={adjustQuantCapital} onReset={resetQuantAccount} onDeleteCampaign={deleteQuantCampaign} quantStatus={quantStatus} currentSymbol={data.symbol} onToggleList={toggleQuantList} lang={lang} />
           ) : mainTab === "analysis" ? (
             <AnalysisTab
               data={data}
@@ -1661,24 +1694,25 @@ export default function Home() {
               txnStatus={txnStatus}
               chartMode={chartMode}
               setChartMode={setChartMode}
+              lang={lang}
             />
           ) : (
           <>
-          <CollapsibleSection title={<><span className="num">01</span> 基本面</>} defaultOpen={false}>
-            <div className="row"><div className="k">1. 量能状态</div><div className="v">{data.volume.volState}（近10日异常放量 {data.volume.anomDays} 天）</div></div>
-            <div className="row"><div className="k">2. 成交量</div><div className="v">今日/20日均量 {data.volume.volRatio ? data.volume.volRatio.toFixed(2) + "x" : "—"}</div></div>
-            <div className="row"><div className="k">3. 流动性</div><div className="v">${fmtBig(data.liquidity.avgDollarVol)}/日 · {data.liquidity.label}</div></div>
+          <CollapsibleSection title={<><span className="num">01</span> {tr(lang, "基本面", "Fundamentals")}</>} defaultOpen={false}>
+            <div className="row"><div className="k">{tr(lang, "1. 量能状态", "1. Volume State")}</div><div className="v">{data.volume.volState}{tr(lang, `（近10日异常放量 ${data.volume.anomDays} 天）`, ` (${data.volume.anomDays} anomalous-volume days in last 10)`)}</div></div>
+            <div className="row"><div className="k">{tr(lang, "2. 成交量", "2. Volume")}</div><div className="v">{tr(lang, "今日/20日均量", "Today / 20d avg")} {data.volume.volRatio ? data.volume.volRatio.toFixed(2) + "x" : "—"}</div></div>
+            <div className="row"><div className="k">{tr(lang, "3. 流动性", "3. Liquidity")}</div><div className="v">${fmtBig(data.liquidity.avgDollarVol)}/{tr(lang, "日", "day")} · {data.liquidity.label}</div></div>
           </CollapsibleSection>
 
           <div className="tabs">
-            {TABS.map((t) => (
-              <button key={t.key} className={"tab" + (tab === t.key ? " active" : "")} onClick={() => setTab(t.key)}>{t.label}</button>
+            {TABS.map((tItem) => (
+              <button key={tItem.key} className={"tab" + (tab === tItem.key ? " active" : "")} onClick={() => setTab(tItem.key)}>{tItem.label[lang]}</button>
             ))}
           </div>
 
           {tab === "swing" && data.timeframes.swing.livermore && (
             <div className="section" style={{ borderColor: "var(--gold)" }}>
-              <div className="secTitle">利弗莫尔趋势交易信号</div>
+              <div className="secTitle">{tr(lang, "利弗莫尔趋势交易信号", "Livermore Trend Signal")}</div>
               {(() => {
                 const lm = data.timeframes.swing.livermore;
                 return (
@@ -1687,19 +1721,19 @@ export default function Home() {
                       <div className="verdict">{lm.stepLabel}</div>
                       <div className="reason">{lm.note}</div>
                       <div className="metrics">
-                        <div className="metric"><div className="k">关键点位</div><div className="v">${fmt(lm.keyResistance)}</div></div>
-                        <div className="metric"><div className="k">{lm.step >= 4 ? "移动止损" : "止损/参考支撑"}</div><div className="v">{lm.stop ? "$" + fmt(lm.stop) : "—"}</div></div>
-                        <div className="metric"><div className="k">买入参考</div><div className="v">{lm.buy ? "$" + fmt(lm.buy) : "—"}</div></div>
+                        <div className="metric"><div className="k">{tr(lang, "关键点位", "Key Level")}</div><div className="v">${fmt(lm.keyResistance)}</div></div>
+                        <div className="metric"><div className="k">{lm.step >= 4 ? tr(lang, "移动止损", "Trailing Stop") : tr(lang, "止损/参考支撑", "Stop / Support Ref")}</div><div className="v">{lm.stop ? "$" + fmt(lm.stop) : "—"}</div></div>
+                        <div className="metric"><div className="k">{tr(lang, "买入参考", "Buy Reference")}</div><div className="v">{lm.buy ? "$" + fmt(lm.buy) : "—"}</div></div>
                       </div>
                     </div>
-                    <div className="note">五步法：①放量突破关键点轻仓试仓 → ②回踩不破趋势确认 → ③浮盈金字塔加仓 → ④移动止损守利润 → ⑤跌破关键点清仓离场。只顺大势，不抄底，不满仓赌，硬性止损。</div>
+                    <div className="note">{tr(lang, "五步法：①放量突破关键点轻仓试仓 → ②回踩不破趋势确认 → ③浮盈金字塔加仓 → ④移动止损守利润 → ⑤跌破关键点清仓离场。只顺大势，不抄底，不满仓赌，硬性止损。", "Five steps: ① light starter position on high-volume breakout of key level → ② pull back without breaking trend confirms it → ③ pyramid add-ons as it gains → ④ trail the stop to protect profit → ⑤ full exit if key level breaks. Trade with the trend, never bottom-fish, never full position, hard stops always.")}</div>
                   </>
                 );
               })()}
             </div>
           )}
 
-          <CollapsibleSection title={<><span className="num">02</span> 技术面 · {TABS.find((t) => t.key === tab).label}</>} defaultOpen={false}>
+          <CollapsibleSection title={<><span className="num">02</span> {tr(lang, "技术面", "Technicals")} · {TABS.find((tItem) => tItem.key === tab).label[lang]}</>} defaultOpen={false}>
           {dayUnavailable ? (
             <div className="section"><div className="note">{tf.note}</div></div>
           ) : (
@@ -1708,15 +1742,15 @@ export default function Home() {
 
               {tab === "swing" && tf.location && (
                 <div className={"locationBadge loc-" + tf.location.key}>
-                  <div className="locLabel">当前位置：{tf.location.label}</div>
+                  <div className="locLabel">{tr(lang, "当前位置：", "Current location: ")}{tf.location.label}</div>
                   <div className="locDesc">{tf.location.desc}</div>
                 </div>
               )}
 
-              <CollapsibleSection title="结构 & 支撑压力/Wyckoff/MACD/RSI" defaultOpen={false}>
+              <CollapsibleSection title={tr(lang, "结构 & 支撑压力/Wyckoff/MACD/RSI", "Structure & Support-Resistance / Wyckoff / MACD / RSI")} defaultOpen={false}>
                 <div className="note">
-                  {tab === "long" && "基于近2年（约500交易日），均线用 MA50/MA200。"}
-                  {tab === "swing" && "基于近7个月（约150交易日），均线用 MA20/MA50。"}
+                  {tab === "long" && tr(lang, "基于近2年（约500交易日），均线用 MA50/MA200。", "Based on ~2 years (~500 trading days); MAs are MA50/MA200.")}
+                  {tab === "swing" && tr(lang, "基于近7个月（约150交易日），均线用 MA20/MA50。", "Based on ~7 months (~150 trading days); MAs are MA20/MA50.")}
                   {tab === "day" && "基于今日盘中5分钟K线（延迟数据）。"}
                 </div>
                 <div className="twoCol">
