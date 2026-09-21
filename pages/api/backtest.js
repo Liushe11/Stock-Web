@@ -39,7 +39,7 @@ function rollingAvg(arr, period) {
 //    keep riding the trailing MA stop — same as live — instead of closing
 //    the whole position at target1 and understating what the remainder
 //    would have gone on to make.
-function backtestSymbol(dates, o, c, h, l, v, strategyFilter) {
+function backtestSymbol(dates, o, c, h, l, v, strategyFilter, regimeByDate) {
   const n = c.length;
   if (n < 260) return null;
   const maCache = { 20: sma(c, 20), 50: sma(c, 50), 200: sma(c, 200) };
@@ -70,6 +70,7 @@ function backtestSymbol(dates, o, c, h, l, v, strategyFilter) {
       bothMAFired: !!pos.bothMAFired,
       secondaryMAStrategy: pos.secondaryMAStrategy || null,
       confluenceWith: pos.confluenceWith || [],
+      marketRegimeAtEntry: pos.marketRegimeAtEntry || "unknown", // 开仓那天SPY相对自己50日均线的状态——"healthy"/"weak"/"unknown"，方便逐笔核对亏损是不是集中在大盘偏弱的时候开的仓
     });
   }
 
@@ -140,12 +141,24 @@ function backtestSymbol(dates, o, c, h, l, v, strategyFilter) {
       if (list.length === 0) delete open[stratName];
     }
 
-    // ---- 2) 检查今天有没有新信号——同一策略即使已经有仓位在持仓，新触发
-    // 的也照样开自己的一笔（每次触发的价格结构都不一样，各自独立）；不同
-    // 策略之间本来就互不影响 ----
+    // ---- 2) 检查今天有没有新信号——同一策略最多允许同时并存2笔（一笔初始
+    // +一笔加仓），超过2笔就不再开新的，等其中一笔平仓腾出位置。不同策略
+    // 之间互不影响 ----
+    const MAX_CONCURRENT_PER_STRATEGY = 2;
     let setups = computeQuantStrategies(dates, o, c, h, l, v, idx);
     if (strategyFilter) setups = setups.filter((s) => s.strategy === strategyFilter);
+    // 跟实盘同一套大盘环境过滤：SPY弱势时（收盘在自己50日均线下方）只放行
+    // "上升趋势"类策略（VCP/平台突破/杯柄），暂停"下降趋势反转"类（均线反转
+    // 上穿/W底反转/圆弧底反转）——这条规则之前只有scan.js（实盘）在执行，
+    // backtest.js完全没有这道闸，等于回测出来的胜率是在"从不管大盘好坏，
+    // 见信号就开仓"的条件下跑出来的，比实盘理论上会经历的更乐观。现在两边
+    // 统一。
+    const todayDateStr = dates[idx].slice(0, 10);
+    const regimeToday = regimeByDate ? regimeByDate.get(todayDateStr) || "unknown" : "unknown";
+    if (regimeToday === "weak") setups = setups.filter((s) => s.bucket === "uptrend");
     for (const s of setups) {
+      const currentCount = (open[s.strategy] || []).length;
+      if (currentCount >= MAX_CONCURRENT_PER_STRATEGY) continue; // 这个策略在这支票上已经有2笔了，不再加
       const shares = Math.floor(ENTRY_SIZE_USD / price) || 0;
       if (shares <= 0) continue;
       if (!open[s.strategy]) open[s.strategy] = [];
@@ -164,6 +177,7 @@ function backtestSymbol(dates, o, c, h, l, v, strategyFilter) {
         trailSeries: s.skipRRGate && maCache[s.trailAnchorPeriod] ? maCache[s.trailAnchorPeriod] : null,
         pendingBreakSince: null,
         target1Hit: false,
+        marketRegimeAtEntry: regimeToday,
         legs: [],
         bothMAFired: !!s.bothMAFired,
         secondaryMAStrategy: s.secondaryMAStrategy || null,
@@ -184,6 +198,19 @@ function backtestSymbol(dates, o, c, h, l, v, strategyFilter) {
   return trades;
 }
 
+// 大盘环境（SPY）按日期建一张"健康/偏弱"状态表，跟实盘scan.js用的是完全
+// 相同的判定（收盘价是否站上SPY自己的50日均线），backtest.js以前没有这个
+// 概念，现在补上，回测和实盘用的是同一套环境过滤。
+function buildRegimeByDate(spyDates, spyClose) {
+  const spyMa50 = sma(spyClose, 50);
+  const map = new Map();
+  for (let i = 0; i < spyDates.length; i++) {
+    if (spyMa50[i] === null) continue;
+    map.set(spyDates[i].slice(0, 10), spyClose[i] >= spyMa50[i] ? "healthy" : "weak");
+  }
+  return map;
+}
+
 export default async function handler(req, res) {
   const symbol = (req.query.symbol || "").toString().trim().toUpperCase();
   if (!symbol) return res.status(400).json({ error: "请提供股票代码，例如 ?symbol=AAPL" });
@@ -197,7 +224,17 @@ export default async function handler(req, res) {
     if (!s.close || s.close.length < 260) {
       return res.status(200).json({ ok: false, error: "历史数据不足（需要至少1年以上），无法回测" });
     }
-    const trades = backtestSymbol(s.dates, s.open, s.close, s.high, s.low, s.volume, strategyFilter);
+    let regimeByDate = null;
+    try {
+      const spyResult = await fetchYahoo("SPY", range, "1d");
+      const spySeries = toSeries(spyResult);
+      if (spySeries.close && spySeries.close.length >= 50) {
+        regimeByDate = buildRegimeByDate(spySeries.dates, spySeries.close);
+      }
+    } catch (e) {
+      regimeByDate = null; // SPY拉取失败就不做环境过滤，不能让这个连带整个回测失败
+    }
+    const trades = backtestSymbol(s.dates, s.open, s.close, s.high, s.low, s.volume, strategyFilter, regimeByDate);
     if (!trades || trades.length === 0) {
       return res.status(200).json({ ok: true, symbol, trades: [], summary: { count: 0 } });
     }
@@ -234,6 +271,16 @@ export default async function handler(req, res) {
       if (t.win) byStrategy[t.strategy].wins += 1;
     });
 
+    // 按开仓当天的大盘环境拆分胜率——直接回答"亏损是不是集中在SPY偏弱的
+    // 时候开的仓"，不用再一笔一笔去数标签
+    const byRegime = {};
+    resolvedTrades.forEach((t) => {
+      const key = t.marketRegimeAtEntry || "unknown";
+      if (!byRegime[key]) byRegime[key] = { count: 0, wins: 0 };
+      byRegime[key].count += 1;
+      if (t.win) byRegime[key].wins += 1;
+    });
+
     return res.status(200).json({
       ok: true,
       symbol,
@@ -256,6 +303,7 @@ export default async function handler(req, res) {
         avgLossDollar,
       },
       byStrategy,
+      byRegime,
     });
   } catch (err) {
     console.error(err);
