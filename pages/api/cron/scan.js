@@ -18,7 +18,7 @@ const QUANT_DEFAULT_CAPITAL = 10000;
 // was active when it opened, so win rate can be compared version-to-version
 // even though individual swing trades take days/weeks to resolve and old and
 // new campaigns are inevitably open side by side.
-const STRATEGY_VERSION = "v26-2026-09-14-raise-stop-after-target1-plus-multi-position-per-strategy";
+const STRATEGY_VERSION = "v28-2026-09-15-guardrails-cash-reserve-ma-slope-bucket-fix";
 
 const RISK_PCT_PER_TRADE = 0.01; // kept for reference, no longer used for sizing
 const MAX_POSITION_PCT = 0.25; // kept for reference, no longer used for sizing
@@ -250,18 +250,25 @@ async function runQuantEngine(client) {
       // already having an OPEN position under one strategy does not block a
       // DIFFERENT strategy from opening its own independent position on the
       // same symbol. Each strategy's signal is its own thesis and its own
-      // trade; holding a bottom-reversal position doesn't mean you skip a
-      // VCP breakout that fires three days later on the same name. The only
-      // thing prevented is DOUBLING UP the same strategy on top of itself
-      // while it already has an open position. ----
+      // trade.
       //
-      // UPDATE: that "same strategy = one slot" restriction has been removed.
-      // Each trigger fires at its own distinct price/structure — a fresh
-      // signal is its own independent entity even if it's the same strategy
-      // name as an already-open position on this symbol (e.g. a new 圆弧底
-      // base forming well above where an earlier 圆弧底 position is still
-      // riding). No dedup guard anymore; every fired setup opens its own
-      // campaign, cash permitting.
+      // UPDATE: "same strategy = exactly one slot" was too restrictive (a
+      // fresh trigger on a genuinely new structure is its own entity), but
+      // fully unlimited stacking turned out to be unrealistic too — MRVL
+      // alone accumulated 83 simultaneously-open positions under one
+      // strategy in backtesting, which isn't how anyone actually trades.
+      // Landed on: MAX_CONCURRENT_PER_STRATEGY = 2 per (symbol, strategy) —
+      // an initial entry plus one add-on if the same setup re-confirms
+      // shortly after, then nothing further until one of the two closes and
+      // frees a slot. ----
+      const MAX_CONCURRENT_PER_STRATEGY = 2;
+      // 现金储备下限——之前完全没有这道闸，候选池里几十支票、每支票每策略
+      // 最多2笔，账户很容易一路加到只剩几百块现金，之后哪怕出现绝佳机会也
+      // 开不了仓，等于把所有身家都押在"剩下那堆还没解决的持仓"上，没有任何
+      // 余地。现在强制留住至少20%的起始本金作为现金储备，新开仓不能把现金
+      // 打穿这条线。
+      const MIN_CASH_RESERVE_PCT = 0.2;
+      const minCashReserve = capitalBase * MIN_CASH_RESERVE_PCT;
       if (quantList.includes(symbol)) {
         if (price === null || price === undefined || isNaN(price)) continue;
         let setups = computeQuantStrategies(dates, o, c, h, l, v, idx);
@@ -270,9 +277,16 @@ async function runQuantEngine(client) {
         // until the broad market itself stabilizes (too many bears in control
         // to trust a bottom-reversal signal in an individual name).
         if (marketRegime === "weak") setups = setups.filter((s) => s.bucket === "uptrend");
+        const openCountByStrategy = {};
+        openCampaignsForSymbol.forEach((c) => {
+          openCountByStrategy[c.strategy] = (openCountByStrategy[c.strategy] || 0) + 1;
+        });
         for (const setup of setups) {
+          const currentCount = openCountByStrategy[setup.strategy] || 0;
+          if (currentCount >= MAX_CONCURRENT_PER_STRATEGY) continue; // 这个策略在这支票上已经有2笔了，不再加
           const shares = Math.floor(ENTRY_SIZE_USD / price);
-          if (shares > 0 && cash >= price * shares) {
+          if (shares > 0 && cash >= price * shares && cash - price * shares >= minCashReserve) {
+            openCountByStrategy[setup.strategy] = currentCount + 1; // 防止同一天setups里出现两条一样的策略名把上限撑爆
             const newCampaign = {
               id: Date.now() + "-" + Math.random().toString(36).slice(2, 5),
               symbol,
