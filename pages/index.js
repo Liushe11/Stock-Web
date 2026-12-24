@@ -1004,6 +1004,160 @@ function BacktestPanel({ currentSymbol }) {
   );
 }
 
+// ---- 市场温度 tab：大盘指数 + 板块轮动 ----
+// 按用户给的checklist：指数/板块在20/50/200日线上下方、均线方向、高点低点是否抬高、
+// 距离最近阻力支撑多远、近期放量下跌天数——板块当成"个股"一样分析，附带MA filter。
+function MATag({ row, lang }) {
+  if (!row || row.value == null) return <span className="maTag unknown">MA{row ? row.period : "?"} —</span>;
+  const dir = row.slope === "rising" ? "↑" : row.slope === "falling" ? "↓" : "→";
+  const cls = row.above && row.slope !== "falling" ? "good" : !row.above && row.slope === "falling" ? "bad" : "mid";
+  return <span className={"maTag " + cls}>MA{row.period} {row.above ? tr(lang, "上方", "above") : tr(lang, "下方", "below")} {dir}</span>;
+}
+
+// 迷你折线图，纯展示用（跟moomoo自选股列表里那条小趋势线一个作用），不参与任何判断
+function Sparkline({ values, up }) {
+  if (!values || values.length < 2) return <svg className="sparkSvg" />;
+  const w = 64, h = 28;
+  const min = Math.min(...values), max = Math.max(...values);
+  const range = max - min || 1;
+  const pts = values.map((v, i) => `${(i / (values.length - 1)) * w},${h - ((v - min) / range) * h}`).join(" ");
+  return (
+    <svg className="sparkSvg" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none">
+      <polyline points={pts} fill="none" stroke={up ? "#4fd18b" : "#ff6b6b"} strokeWidth="1.6" />
+    </svg>
+  );
+}
+
+// 一行一支，点一下展开MA/高低点/支撑压力细节——moomoo自选股列表那种紧凑风格
+function MarketRow({ item, lang, sortPct }) {
+  const [open, setOpen] = useState(false);
+  if (item.error) return <div className="mktRow mktRowErr"><span>{item.name}</span><span className="note">{item.error}</span></div>;
+  const pct = sortPct === "today" ? item.todayPct : sortPct === "ytd" ? item.ytdPct : item.mtdPct;
+  const up = (pct || 0) >= 0;
+  return (
+    <div className="mktRowWrap">
+      <div className="mktRow" onClick={() => setOpen(!open)}>
+        <div className="mktRowName">
+          <div className="mktRowTitle">{item.name}</div>
+          <div className="mktRowSym">{item.symbol}</div>
+        </div>
+        <Sparkline values={item.sparkline} up={up} />
+        <div className="mktRowRight">
+          <div className="mktRowPx">${fmt(item.price)}</div>
+          <div className={"pctPill " + (up ? "up" : "down")}>{fmtPct(pct)}</div>
+        </div>
+      </div>
+      {open && (
+        <div className="mktRowDetail">
+          <div className="chgRow">
+            <span className={"chg " + (item.todayPct >= 0 ? "up" : "down")}>{tr(lang, "今日", "1D")} {fmtPct(item.todayPct)}</span>
+            <span className={"chg " + (item.mtdPct >= 0 ? "up" : "down")}>{tr(lang, "本月", "MTD")} {fmtPct(item.mtdPct)}</span>
+            <span className={"chg " + (item.ytdPct >= 0 ? "up" : "down")}>{tr(lang, "今年", "YTD")} {fmtPct(item.ytdPct)}</span>
+          </div>
+          <div className="maTagRow">
+            {item.maRows.map((r) => <MATag key={r.period} row={r} lang={lang} />)}
+          </div>
+          <div className="row"><div className="k">{tr(lang, "高点/低点", "Highs/Lows")}</div><div className="v">
+            {item.higherHighs === null ? "—" : (item.higherHighs ? tr(lang, "高点抬高", "HH") : tr(lang, "高点走低", "LH"))}
+            {" / "}
+            {item.higherLows === null ? "—" : (item.higherLows ? tr(lang, "低点抬高", "HL") : tr(lang, "低点走低", "LL"))}
+          </div></div>
+          <div className="row"><div className="k">{tr(lang, "距阻力/支撑", "To R/S")}</div><div className="v">
+            {item.distToResistPct == null ? "—" : `+${fmt(item.distToResistPct, 1)}% ($${fmt(item.resistAbove)})`}
+            {" · "}
+            {item.distToSupportPct == null ? "—" : `-${fmt(item.distToSupportPct, 1)}% ($${fmt(item.supportBelow)})`}
+          </div></div>
+          <div className="row"><div className="k">{tr(lang, "近10日放量下跌", "High-vol down days")}</div><div className="v">{item.downVolDays} {tr(lang, "天", "days")}</div></div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MarketTempTab({ lang }) {
+  const [data, setData] = useState(null);
+  const [status, setStatus] = useState(tr(lang, "加载中...", "Loading..."));
+  const [maFilter, setMaFilter] = useState({ 20: false, 50: false, 200: false });
+  const [sortBy, setSortBy] = useState("mtd");
+
+  async function load() {
+    setStatus(tr(lang, "加载中...", "Loading..."));
+    try {
+      const res = await fetch("/api/market-temperature");
+      const d = await res.json();
+      if (d.ok) { setData(d); setStatus(""); }
+      else setStatus(tr(lang, "加载失败：", "Failed: ") + (d.error || ""));
+    } catch (e) { setStatus(tr(lang, "加载失败：", "Failed: ") + e.message); }
+  }
+  useEffect(() => { load(); }, []);
+
+  const sectors = (data ? data.sectors : []).filter((s) => !s.error).filter((s) => {
+    for (const p of [20, 50, 200]) {
+      if (maFilter[p]) {
+        const row = s.maRows.find((r) => r.period === p);
+        if (!row || !row.above) return false;
+      }
+    }
+    return true;
+  }).sort((a, b) => {
+    if (sortBy === "today") return (b.todayPct || 0) - (a.todayPct || 0);
+    if (sortBy === "ytd") return (b.ytdPct || 0) - (a.ytdPct || 0);
+    return (b.mtdPct || 0) - (a.mtdPct || 0);
+  });
+
+  return (
+    <div>
+      <div className="watchlistHeader">
+        <span>{tr(lang, "大盘走势", "Major Indices")}</span>
+        <button className="wlSmallBtn" onClick={load}>{tr(lang, "刷新", "Refresh")}</button>
+      </div>
+      {status && <div className="note">{status}</div>}
+      {data && (
+        <div className="mktList">
+          {data.indices.map((it) => <MarketRow key={it.symbol} item={it} lang={lang} sortPct="today" />)}
+        </div>
+      )}
+
+      <div className="watchlistHeader" style={{ marginTop: 18 }}>
+        <span>{tr(lang, "板块轮动", "Sector Rotation")}</span>
+      </div>
+      <div className="maFilterRow">
+        {[20, 50, 200].map((p) => (
+          <label key={p} className="alertToggle">
+            <input type="checkbox" checked={maFilter[p]} onChange={(e) => setMaFilter({ ...maFilter, [p]: e.target.checked })} />
+            {tr(lang, `MA${p}上方`, `Above MA${p}`)}
+          </label>
+        ))}
+        <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} style={{ marginLeft: "auto", background: "var(--panel2)", color: "var(--text)", border: "1px solid var(--border)", borderRadius: 6, padding: "4px 8px" }}>
+          <option value="today">{tr(lang, "今日排序", "Sort 1D")}</option>
+          <option value="mtd">{tr(lang, "本月排序", "Sort MTD")}</option>
+          <option value="ytd">{tr(lang, "今年排序", "Sort YTD")}</option>
+        </select>
+      </div>
+      <div className="mktList">
+        {sectors.map((it) => <MarketRow key={it.symbol} item={it} lang={lang} sortPct={sortBy} />)}
+        {data && sectors.length === 0 && <div className="wlEmpty">{tr(lang, "没有板块满足当前筛选条件", "No sectors match the current filter")}</div>}
+      </div>
+    </div>
+  );
+}
+
+// ---- Screener tab：A) 个人自选筛选（之后再建）B) 量化候选池的真实名单，跟个人watchlist分开 ----
+function ScreenerTab({ quant, lang }) {
+  return (
+    <div>
+      <div className="watchlistHeader"><span>{tr(lang, "B · 量化候选池（当前名单）", "B · Quant Candidate Pool (current list)")}</span></div>
+      <div className="note">{tr(lang, "这份名单只服务量化引擎，跟你个人的自选股watchlist完全分开——量化的起点以后会改成按市场趋势信号自动筛选，不是按个人主观判断。现在先把当前名单清楚展示出来。", "This list feeds only the quant engine and is kept separate from your personal watchlist. The selection logic itself will later be rebuilt to be driven by objective market/trend signals instead of personal picks — for now this just makes the current list visible.")}</div>
+      <div className="wlSymbols" style={{ marginTop: 10 }}>
+        {(!quant || quant.list.length === 0) && <span className="wlEmpty">{tr(lang, "候选池是空的", "Pool is empty")}</span>}
+        {quant && quant.list.map((s) => <span key={s} className="wlChip"><span>{s}</span></span>)}
+      </div>
+      <div className="watchlistHeader" style={{ marginTop: 22 }}><span>{tr(lang, "A · 自定义选股器", "A · Custom Filter Builder")}</span></div>
+      <div className="note">{tr(lang, "下一步要做的：可勾选的基本面/技术面/消息面筛选条件 + 保存成预设，用于你个人选股（跟上面B的量化候选池是两回事）。这部分还没开始建。", "Coming next: a checkbox-based fundamental/technical/news filter builder with savable presets, for your own personal stock-picking — separate from the quant pool above. Not built yet.")}</div>
+    </div>
+  );
+}
+
 function QuantTab({ quant, quantPrices, quantCharts, onRefresh, onAdjustCapital, onReset, onDeleteCampaign, quantStatus, currentSymbol, onToggleList, lang }) {
   const [filter, setFilter] = useState("open");
   const [showAll, setShowAll] = useState(false);
@@ -1274,6 +1428,7 @@ export default function Home() {
 
   const [tab, setTab] = useState("swing");
   const [mainTab, setMainTab] = useState("basic");
+  const [appTab, setAppTab] = useState("stock"); // stock=个股分析 / market=市场温度 / screener=screener / quant=量化交易
   const [quant, setQuant] = useState(null);
   const [quantPrices, setQuantPrices] = useState({});
   const [quantCharts, setQuantCharts] = useState({});
@@ -1370,6 +1525,7 @@ export default function Home() {
   // 这就是"手机已平仓，电脑还没显示"的原因。每次切换进"模拟量化"tab时重新拉
   // 一次最新数据，缓解这个问题（不是bug，是刷新时机的问题）。
   useEffect(() => { if (mainTab === "quant") loadQuant(); }, [mainTab]);
+  useEffect(() => { if (appTab === "quant") loadQuant(); }, [appTab]);
 
   const [positions, setPositions] = useState({});
   const [txnForm, setTxnForm] = useState({ type: "buy", price: "", shares: "", date: new Date().toISOString().slice(0, 10) });
@@ -1592,6 +1748,20 @@ export default function Home() {
         <div className="clock">{clock} ({tr(lang, "本地", "local")})</div>
       </header>
 
+      <div className="mainTabs appTopTabs">
+        <button className={appTab === "stock" ? "active" : ""} onClick={() => setAppTab("stock")}>{tr(lang, "个股分析", "Stock")}</button>
+        <button className={appTab === "market" ? "active" : ""} onClick={() => setAppTab("market")}>{tr(lang, "市场温度", "Market")}</button>
+        <button className={appTab === "screener" ? "active" : ""} onClick={() => setAppTab("screener")}>{tr(lang, "Screener", "Screener")}</button>
+        <button className={appTab === "quant" ? "active" : ""} onClick={() => setAppTab("quant")}>{tr(lang, "量化交易", "Quant")}</button>
+      </div>
+
+      {appTab === "market" && <MarketTempTab lang={lang} />}
+      {appTab === "screener" && <ScreenerTab quant={quant} lang={lang} />}
+      {appTab === "quant" && (
+        <QuantTab quant={quant} quantPrices={quantPrices} quantCharts={quantCharts} onRefresh={loadQuant} onAdjustCapital={adjustQuantCapital} onReset={resetQuantAccount} onDeleteCampaign={deleteQuantCampaign} quantStatus={quantStatus} currentSymbol={data ? data.symbol : null} onToggleList={toggleQuantList} lang={lang} />
+      )}
+
+      {appTab === "stock" && (<>
       {drawerOpen && (
         <div className="drawerOverlay" onClick={() => setDrawerOpen(false)}>
           <div className="drawer" onClick={(e) => e.stopPropagation()}>
@@ -2072,6 +2242,7 @@ export default function Home() {
           )}
         </div>
       )}
+      </>)}
 
       <div className="disclaimer">数据来自 Yahoo Finance（延迟数据，非投资建议）。形态/阶段/日内判断为规则算法近似，请结合自身判断与风险管理。</div>
     </div>
