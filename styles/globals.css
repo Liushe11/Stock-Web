@@ -23,6 +23,7 @@ header { display: flex; align-items: center; justify-content: space-between; pad
 header h1 { font-size: 15px; letter-spacing: .06em; font-weight: 600; color: var(--text-dim); text-transform: uppercase; flex: 1; }
 header .clock { font-family: var(--mono); font-size: 12px; color: var(--text-dim); }
 .hamburgerBtn { background: var(--panel2); border: 1px solid var(--border); color: var(--text); font-size: 16px; width: 34px; height: 34px; border-radius: 8px; cursor: pointer; flex-shrink: 0; }
+.langToggleBtn { background: var(--panel2); border: 1px solid var(--border); color: var(--text); font-family: var(--mono); font-size: 12px; font-weight: 700; padding: 0 10px; height: 30px; border-radius: 8px; cursor: pointer; flex-shrink: 0; }
 
 .drawerOverlay { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 100; display: flex; }
 .drawer { width: min(360px, 88vw); height: 100%; background: var(--bg); border-right: 1px solid var(--border); overflow-y: auto; padding: 14px; }
@@ -120,6 +121,32 @@ canvas { width: 100%; display: block; background: var(--panel); border: 1px soli
 .mainTabs { display: flex; gap: 8px; margin-bottom: 14px; }
 .mainTabs button { flex: 1; background: var(--panel); border: 1px solid var(--border); color: var(--text-dim); font-weight: 700; font-size: 14px; padding: 12px 0; border-radius: 10px; cursor: pointer; }
 .mainTabs button.active { background: var(--gold); color: #171100; border-color: var(--gold); }
+.appTopTabs { margin-bottom: 16px; }
+.appTopTabs button { font-size: 13px; padding: 10px 0; }
+
+/* ---- 市场温度 / 板块轮动：moomoo自选股那种单行紧凑列表 ---- */
+.mktList { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; margin-bottom: 10px; background: var(--panel); }
+.mktRowWrap:not(:last-child) { border-bottom: 1px solid var(--border); }
+.mktRow { display: flex; align-items: center; gap: 10px; padding: 11px 12px; cursor: pointer; }
+.mktRow:active { background: var(--panel2); }
+.mktRowErr { justify-content: space-between; opacity: .55; cursor: default; }
+.mktRowName { flex: 1; min-width: 0; }
+.mktRowTitle { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mktRowSym { font-family: var(--mono); font-size: 11px; color: var(--text-dim); }
+.sparkSvg { width: 56px; height: 26px; flex-shrink: 0; }
+.mktRowRight { text-align: right; flex-shrink: 0; min-width: 84px; }
+.mktRowPx { font-family: var(--mono); font-size: 13px; font-weight: 600; margin-bottom: 3px; }
+.pctPill { display: inline-block; font-family: var(--mono); font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 6px; color: #fff; }
+.pctPill.up { background: #1e8a54; }
+.pctPill.down { background: #c0392b; }
+.mktRowDetail { padding: 0 12px 12px; border-top: 1px dashed var(--border); margin-top: -1px; padding-top: 10px; }
+.maTagRow { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.maTag { font-family: var(--mono); font-size: 10px; padding: 2px 6px; border-radius: 5px; border: 1px solid var(--border); background: var(--panel2); color: var(--text-dim); }
+.maTag.good { border-color: #2e7d4f; color: #4fd18b; }
+.maTag.bad { border-color: #8c3030; color: #ff6b6b; }
+.maTag.mid { border-color: #8c7a30; color: #e0c158; }
+.maTag.unknown { opacity: .5; }
+.maFilterRow { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin: 10px 0; }
 
 .quickListRow { display: flex; gap: 8px; margin-bottom: 12px; }
 .quickListBtn { flex: 1; background: var(--panel2); border: 1px solid var(--border); color: var(--text-dim); font-size: 12px; font-weight: 600; padding: 8px 0; border-radius: 8px; cursor: pointer; }
