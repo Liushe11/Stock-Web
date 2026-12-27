@@ -236,7 +236,7 @@ canvas { width: 100%; display: block; background: var(--panel); border: 1px soli
 .tone-down { color: #ff6b6b; }
 .hzCard { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 12px; }
 .hzCardTitle { font-size: 11px; font-weight: 700; letter-spacing: .06em; color: var(--text-dim); text-transform: uppercase; margin-bottom: 6px; }
-.hzCanvas { width: 100%; height: 310px; display: block; }
+.hzCanvas { width: 100%; height: 310px; display: block; touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: grab; }
 .structHead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
 .structBadge { font-size: 16px; font-weight: 800; padding: 3px 10px; border-radius: 8px; border: 1px solid currentColor; }
 .structMode { font-size: 13px; color: var(--text); }
@@ -266,3 +266,19 @@ canvas { width: 100%; display: block; background: var(--panel); border: 1px soli
 .sigNums { font-size: 12px; color: var(--text-dim); font-family: var(--mono); margin-top: 2px; }
 .sigRow.warn .sigName { color: #f0a050; }
 @media (max-width: 420px) { .adviceGrid { grid-template-columns: repeat(2, 1fr); } }
+
+/* 图表缩放按钮 / 日内实时状态 / 个股内 分析|持仓 切换 */
+.hzCanvasWrap { position: relative; }
+.hzZoomBtns { display: flex; gap: 4px; align-items: center; justify-content: flex-end; margin-top: 4px; }
+.hzHint { margin-right: auto; font-size: 10px; color: var(--text-dim); opacity: .7; }
+.hzZoomBtns button { background: rgba(20,24,32,.85); border: 1px solid var(--border); color: var(--text-dim); font-size: 12px; padding: 3px 8px; border-radius: 6px; cursor: pointer; }
+.hzZoomBtns button:disabled { opacity: .35; }
+.liveBar { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--text-dim); margin-bottom: 6px; }
+.liveBar .liveTime { margin-left: auto; font-family: var(--mono, monospace); }
+.liveBar button { background: transparent; border: 1px solid var(--border); color: var(--text-dim); font-size: 11px; padding: 2px 8px; border-radius: 6px; cursor: pointer; }
+.liveDot { width: 7px; height: 7px; border-radius: 50%; background: #7C8494; display: inline-block; }
+.liveDot.on { background: #2FD675; box-shadow: 0 0 6px #2FD675; animation: livePulse 1.6s infinite; }
+@keyframes livePulse { 50% { opacity: .4; } }
+.stockSubTabs { display: flex; gap: 6px; margin: 10px 0 12px; }
+.stockSubTabs button { background: var(--panel); border: 1px solid var(--border); color: var(--text-dim); font-weight: 600; font-size: 13px; padding: 6px 18px; border-radius: 999px; cursor: pointer; }
+.stockSubTabs button.active { background: var(--gold); color: #171100; border-color: var(--gold); }
