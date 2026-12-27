@@ -1699,14 +1699,19 @@ function FilterBuilder({ defs, sel, setSel }) {
   );
 }
 
-function ScreenRow({ m, badge, onPick }) {
+function ScreenRow({ m, badge, onPick, onGoSector }) {
   const up = (m.chg || 0) >= 0;
+  const etf = SECTOR_ETF[m.sector];
+  const themeList = require("../lib/themes").THEMES.filter((t) => (m.themes || []).includes(t.id)).slice(0, 2);
+  const stop = (f) => (e) => { e.stopPropagation(); if (onGoSector) onGoSector(f); };
   return (
     <div className="mktRowWrap">
       <div className="mktRow scrRow" onClick={() => onPick && onPick(m.sym)}>
         <div className="mktRowName">
           <div className="mktRowTitle"><b>{m.sym}</b> <span className="scrName">{m.name}</span></div>
           <div className="scrTags">
+            {m.sector && m.sector !== "其他" && <span className={"sectorChip" + (etf ? "" : " plain")} onClick={etf ? stop({ kind: "industry", symbol: etf }) : undefined}>{m.sector}{etf ? " ›" : ""}</span>}
+            {themeList.map((t) => <span key={t.id} className="sectorChip theme" onClick={stop({ kind: "theme", id: t.id })}>{t.name.split(" ")[0]} ›</span>)}
             <StructPill st={m.sw} label="日" />
             <StructPill st={m.lg} label="周" />
             {m.verdict && <span className={"scrVerdict tone-" + m.tone}>{m.verdict.split("（")[0]}</span>}
@@ -1728,7 +1733,7 @@ const SCREEN_SORTS = [
   ["score", "综合强弱"], ["chg", "今日涨幅"], ["r1m", "近1月涨幅"], ["r3m", "近3月涨幅"], ["relVol", "相对成交量"], ["hi52", "离52周高点最近"], ["dvol", "成交额"], ["rsi", "RSI"],
 ];
 
-function ScreenerTab({ quant, lang, onPickSymbol }) {
+function ScreenerTab({ quant, lang, onPickSymbol, onGoSector }) {
   const [mode, setMode] = useState("B");
   const [meta, setMeta] = useState(null);
   const [rows, setRows] = useState(null);
@@ -1861,7 +1866,7 @@ function ScreenerTab({ quant, lang, onPickSymbol }) {
           <select value={sortBy} onChange={(e) => setSortBy(e.target.value)}>{SCREEN_SORTS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
         </div>
         <div className="mktList">
-          {res.slice(0, showN).map((m) => <ScreenRow key={m.sym} m={m} onPick={onPickSymbol} />)}
+          {res.slice(0, showN).map((m) => <ScreenRow key={m.sym} m={m} onPick={onPickSymbol} onGoSector={onGoSector} />)}
           {res.length === 0 && <div className="wlEmpty">没有股票满足当前条件，放宽一两个条件试试</div>}
         </div>
         {res.length > showN && <button className="wlSmallBtn" style={{ margin: "10px auto", display: "block" }} onClick={() => setShowN(showN + 60)}>再显示 60 只</button>}
@@ -1923,7 +1928,7 @@ function ScreenerTab({ quant, lang, onPickSymbol }) {
         {dropped.length > 0 && <div className="scrMeta" style={{ margin: "6px 2px" }}>将移出：{dropped.map((s) => s + (held.has(s) ? "（持仓中）" : "")).join("、")}</div>}
         <div className="mktList">
           {shown.slice(0, showN).map((m) => (
-            <ScreenRow key={m.sym} m={m} onPick={onPickSymbol}
+            <ScreenRow key={m.sym} m={m} onPick={onPickSymbol} onGoSector={onGoSector}
               badge={<>{held.has(m.sym) && <span className="heldBadge">持仓中</span>}{saved && !savedSet.has(m.sym) && <span className="newBadge">新增</span>}</>} />
           ))}
           {preview.length === 0 && <div className="wlEmpty">当前规则下没有股票入选，放宽一两个条件试试</div>}
@@ -2581,7 +2586,7 @@ export default function Home() {
       </div>
 
       {appTab === "market" && <MarketTempTab lang={lang} focus={mktFocus} onPickSymbol={(sym) => { setAppTab("stock"); setSymbolInput(sym); runAnalysis(sym); }} />}
-      {appTab === "screener" && <ScreenerTab quant={quant} lang={lang} onPickSymbol={(sym) => { setAppTab("stock"); setSymbolInput(sym); runAnalysis(sym); }} />}
+      {appTab === "screener" && <ScreenerTab quant={quant} lang={lang} onGoSector={(f) => { setMktFocus({ ...f, n: Date.now() }); setAppTab("market"); }} onPickSymbol={(sym) => { setAppTab("stock"); setSymbolInput(sym); runAnalysis(sym); }} />}
       {appTab === "quant" && (
         <QuantTab quant={quant} quantPrices={quantPrices} quantCharts={quantCharts} onRefresh={loadQuant} onAdjustCapital={adjustQuantCapital} onReset={resetQuantAccount} onDeleteCampaign={deleteQuantCampaign} quantStatus={quantStatus} currentSymbol={data ? data.symbol : null} onToggleList={toggleQuantList} lang={lang} />
       )}
