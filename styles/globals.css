@@ -309,3 +309,15 @@ canvas { width: 100%; display: block; background: var(--panel); border: 1px soli
 .ckItem span { color: var(--text-dim); }
 .mktStructRow { display: flex; gap: 6px; margin-bottom: 8px; }
 .sectorLead { font-size: 12px; color: var(--text-dim); margin: 2px 0 8px; }
+
+/* 概念板块 / 说明文字 / 成分股 */
+.mktExplain { font-size: 11px; color: var(--text-dim); line-height: 1.5; margin: 2px 0 8px; }
+.secModeRow { display: flex; gap: 6px; margin: 4px 0 8px; }
+.secModeRow button { flex: 1; background: var(--panel); border: 1px solid var(--border); color: var(--text-dim); font-weight: 600; font-size: 13px; padding: 7px 0; border-radius: 10px; cursor: pointer; }
+.secModeRow button.active { background: var(--gold); color: #171100; border-color: var(--gold); }
+.themeTop { font-size: 10px; color: var(--text-dim); }
+.memberBox { margin-top: 10px; }
+.memberRow { display: grid; grid-template-columns: 56px 1fr 62px 60px auto; gap: 6px; align-items: center; padding: 8px 4px; border-top: 1px solid var(--border); font-size: 12px; cursor: pointer; }
+.memberRow .memberPx { color: var(--text-dim); font-family: var(--mono, monospace); }
+.memberRow .up { color: #2FD675; } .memberRow .down { color: #FF5C5C; }
+.memberErr { cursor: default; grid-template-columns: 56px 1fr; }
