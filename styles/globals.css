@@ -365,3 +365,5 @@ canvas { width: 100%; display: block; background: var(--panel); border: 1px soli
 .sectorChips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .sectorChip { font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--gold); color: var(--gold); cursor: pointer; }
 .sectorChip.theme { border-color: #5B9DF9; color: #5B9DF9; }
+.scrTags .sectorChip { font-size: 10px; padding: 1px 7px; }
+.sectorChip.plain { cursor: default; border-color: var(--border); color: var(--text-dim); }
