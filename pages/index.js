@@ -1412,18 +1412,39 @@ function Sparkline({ values, up }) {
   );
 }
 
-// 一行一支，点一下展开MA/高低点/支撑压力细节——moomoo自选股列表那种紧凑风格
-function MarketRow({ item, lang, sortPct }) {
+// 一行一支。点开：checklist（均线/高低点/阻力支撑/放量下跌）+ 带均线和支撑压力的图 + 结构与建议
+function StructPill({ st, label }) {
+  if (!st) return null;
+  return <span className={"structPill tone-" + st.tone}>{label ? label + " " : ""}{st.icon}{st.label}</span>;
+}
+
+function MarketRow({ item, lang, sortPct, triple }) {
   const [open, setOpen] = useState(false);
+  const [det, setDet] = useState(null);
+  const [detErr, setDetErr] = useState("");
+  const [dhz, setDhz] = useState("swing");
+  async function toggle() {
+    const nx = !open;
+    setOpen(nx);
+    if (nx && !det && !detErr) {
+      try {
+        const r = await fetch(`/api/analyze?symbol=${encodeURIComponent(item.symbol)}`);
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || "请求失败");
+        setDet(j);
+      } catch (e) { setDetErr(e.message); }
+    }
+  }
   if (item.error) return <div className="mktRow mktRowErr"><span>{item.name}</span><span className="note">{item.error}</span></div>;
-  const pct = sortPct === "today" ? item.todayPct : sortPct === "ytd" ? item.ytdPct : item.mtdPct;
+  const pct = sortPct === "today" ? item.todayPct : sortPct === "ytd" ? item.ytdPct : sortPct === "3m" ? item.ret3m : item.mtdPct;
   const up = (pct || 0) >= 0;
+  const slopeTxt = { rising: "↗", flat: "→", falling: "↘", unknown: "" };
   return (
     <div className="mktRowWrap">
-      <div className="mktRow" onClick={() => setOpen(!open)}>
+      <div className="mktRow" onClick={toggle}>
         <div className="mktRowName">
           <div className="mktRowTitle">{item.name}</div>
-          <div className="mktRowSym">{item.symbol}</div>
+          <div className="mktRowSym">{item.symbol} <StructPill st={item.swing} /></div>
         </div>
         <Sparkline values={item.sparkline} up={up} />
         <div className="mktRowRight">
@@ -1431,27 +1452,46 @@ function MarketRow({ item, lang, sortPct }) {
           <div className={"pctPill " + (up ? "up" : "down")}>{fmtPct(pct)}</div>
         </div>
       </div>
+      {triple && (
+        <div className="mktTriple">
+          {[["今日", item.todayPct], ["本月", item.mtdPct], ["今年", item.ytdPct]].map(([k, v]) => (
+            <span key={k} className={(v || 0) >= 0 ? "up" : "down"}><i>{k}</i>{fmtPct(v)}</span>
+          ))}
+        </div>
+      )}
       {open && (
         <div className="mktRowDetail">
-          <div className="chgRow">
-            <span className={"chg " + (item.todayPct >= 0 ? "up" : "down")}>{tr(lang, "今日", "1D")} {fmtPct(item.todayPct)}</span>
-            <span className={"chg " + (item.mtdPct >= 0 ? "up" : "down")}>{tr(lang, "本月", "MTD")} {fmtPct(item.mtdPct)}</span>
-            <span className={"chg " + (item.ytdPct >= 0 ? "up" : "down")}>{tr(lang, "今年", "YTD")} {fmtPct(item.ytdPct)}</span>
+          <div className="mktChecklist">
+            {item.maRows.map((r) => (
+              <div key={r.period} className={"ckItem " + (r.above ? "ok" : "bad")}>
+                <b>MA{r.period}</b>
+                <span>{r.above ? "上方" : "下方"} {r.distPct == null ? "" : (r.distPct >= 0 ? "+" : "") + fmt(r.distPct, 1) + "%"}</span>
+                <span>{slopeTxt[r.slope]}{r.slope === "rising" ? "向上" : r.slope === "flat" ? "走平" : r.slope === "falling" ? "向下" : ""}</span>
+              </div>
+            ))}
+            <div className={"ckItem " + (item.higherHighs && item.higherLows ? "ok" : item.higherHighs === false && item.higherLows === false ? "bad" : "mid")}>
+              <b>高低点</b>
+              <span>{item.higherHighs === null ? "—" : item.higherHighs ? "高点抬高" : "高点走低"}</span>
+              <span>{item.higherLows === null ? "—" : item.higherLows ? "低点抬高" : "低点走低"}</span>
+            </div>
+            <div className="ckItem mid">
+              <b>阻力/支撑</b>
+              <span>{item.distToResistPct == null ? "上方无阻力" : `阻力 +${fmt(item.distToResistPct, 1)}%`}</span>
+              <span>{item.distToSupportPct == null ? "下方无支撑" : `支撑 -${fmt(item.distToSupportPct, 1)}%`}</span>
+            </div>
+            <div className={"ckItem " + (item.downVolDays >= 3 ? "bad" : item.downVolDays === 2 ? "mid" : "ok")}>
+              <b>放量下跌</b>
+              <span>近10日 {item.downVolDays} 天</span>
+              <span>{item.downVolDays >= 3 ? "偏多⚠" : "正常"}</span>
+            </div>
           </div>
-          <div className="maTagRow">
-            {item.maRows.map((r) => <MATag key={r.period} row={r} lang={lang} />)}
+          <div className="mktStructRow">
+            <StructPill st={item.swing} label="波段" />
+            <StructPill st={item.long} label="长线" />
           </div>
-          <div className="row"><div className="k">{tr(lang, "高点/低点", "Highs/Lows")}</div><div className="v">
-            {item.higherHighs === null ? "—" : (item.higherHighs ? tr(lang, "高点抬高", "HH") : tr(lang, "高点走低", "LH"))}
-            {" / "}
-            {item.higherLows === null ? "—" : (item.higherLows ? tr(lang, "低点抬高", "HL") : tr(lang, "低点走低", "LL"))}
-          </div></div>
-          <div className="row"><div className="k">{tr(lang, "距阻力/支撑", "To R/S")}</div><div className="v">
-            {item.distToResistPct == null ? "—" : `+${fmt(item.distToResistPct, 1)}% ($${fmt(item.resistAbove)})`}
-            {" · "}
-            {item.distToSupportPct == null ? "—" : `-${fmt(item.distToSupportPct, 1)}% ($${fmt(item.supportBelow)})`}
-          </div></div>
-          <div className="row"><div className="k">{tr(lang, "近10日放量下跌", "High-vol down days")}</div><div className="v">{item.downVolDays} {tr(lang, "天", "days")}</div></div>
+          {detErr && <div className="note">图表加载失败：{detErr}</div>}
+          {!det && !detErr && <div className="note">加载图表…</div>}
+          {det && <StockView data={det} lang={lang} hz={dhz} setHz={setDhz} />}
         </div>
       )}
     </div>
@@ -1468,14 +1508,17 @@ function MarketTempTab({ lang }) {
     setStatus(tr(lang, "加载中...", "Loading..."));
     try {
       const res = await fetch("/api/market-temperature");
-      const d = await res.json();
+      const txt = await res.text();
+      let d;
+      try { d = JSON.parse(txt); } catch (e) { throw new Error("服务器返回的不是数据（HTTP " + res.status + "）。多半是后端文件 pages/api/market-temperature.js 还没更新或部署出错"); }
       if (d.ok) { setData(d); setStatus(""); }
       else setStatus(tr(lang, "加载失败：", "Failed: ") + (d.error || ""));
     } catch (e) { setStatus(tr(lang, "加载失败：", "Failed: ") + e.message); }
   }
   useEffect(() => { load(); }, []);
 
-  const sectors = (data ? data.sectors : []).filter((s) => !s.error).filter((s) => {
+  const sectorsAll = data ? data.sectors.filter((s) => !s.error) : [];
+  const sectors = sectorsAll.filter((s) => {
     for (const p of [20, 50, 200]) {
       if (maFilter[p]) {
         const row = s.maRows.find((r) => r.period === p);
@@ -1486,8 +1529,11 @@ function MarketTempTab({ lang }) {
   }).sort((a, b) => {
     if (sortBy === "today") return (b.todayPct || 0) - (a.todayPct || 0);
     if (sortBy === "ytd") return (b.ytdPct || 0) - (a.ytdPct || 0);
+    if (sortBy === "3m") return (b.ret3m || 0) - (a.ret3m || 0);
+    if (sortBy === "score") return (b.score || 0) - (a.score || 0);
     return (b.mtdPct || 0) - (a.mtdPct || 0);
   });
+  const v = data && data.verdict;
 
   return (
     <div>
@@ -1496,15 +1542,28 @@ function MarketTempTab({ lang }) {
         <button className="wlSmallBtn" onClick={load}>{tr(lang, "刷新", "Refresh")}</button>
       </div>
       {status && <div className="note">{status}</div>}
+      {v && (
+        <div className={"mktVerdict tone-" + v.tone}>
+          <div className="mktVerdictHead"><span className="mktVerdictLabel">{v.label}</span><span className="mktVerdictScore">健康度 {v.score}/100</span></div>
+          <div className="mktVerdictLine">{v.headline}</div>
+          <ul className="hzList">{v.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>
+        </div>
+      )}
       {data && (
         <div className="mktList">
-          {data.indices.map((it) => <MarketRow key={it.symbol} item={it} lang={lang} sortPct="today" />)}
+          {data.indices.map((it) => <MarketRow key={it.symbol} item={it} lang={lang} sortPct="today" triple />)}
         </div>
       )}
 
       <div className="watchlistHeader" style={{ marginTop: 18 }}>
         <span>{tr(lang, "板块轮动", "Sector Rotation")}</span>
       </div>
+      {sectorsAll.length > 0 && (
+        <div className="sectorLead">
+          {tr(lang, "近1个月领先：", "1M leaders: ")}
+          {[...sectorsAll].sort((a, b) => (b.ret1m || 0) - (a.ret1m || 0)).slice(0, 3).map((s) => `${s.name.split(" ")[0]} ${fmtPct(s.ret1m)}`).join(" · ")}
+        </div>
+      )}
       <div className="maFilterRow">
         {[20, 50, 200].map((p) => (
           <label key={p} className="alertToggle">
@@ -1515,11 +1574,13 @@ function MarketTempTab({ lang }) {
         <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} style={{ marginLeft: "auto", background: "var(--panel2)", color: "var(--text)", border: "1px solid var(--border)", borderRadius: 6, padding: "4px 8px" }}>
           <option value="today">{tr(lang, "今日排序", "Sort 1D")}</option>
           <option value="mtd">{tr(lang, "本月排序", "Sort MTD")}</option>
+          <option value="3m">{tr(lang, "3个月排序", "Sort 3M")}</option>
           <option value="ytd">{tr(lang, "今年排序", "Sort YTD")}</option>
+          <option value="score">{tr(lang, "强弱排序", "Sort strength")}</option>
         </select>
       </div>
       <div className="mktList">
-        {sectors.map((it) => <MarketRow key={it.symbol} item={it} lang={lang} sortPct={sortBy} />)}
+        {sectors.map((it) => <MarketRow key={it.symbol} item={it} lang={lang} sortPct={sortBy === "score" ? "mtd" : sortBy} />)}
         {data && sectors.length === 0 && <div className="wlEmpty">{tr(lang, "没有板块满足当前筛选条件", "No sectors match the current filter")}</div>}
       </div>
     </div>
