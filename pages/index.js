@@ -1007,6 +1007,279 @@ function BacktestPanel({ currentSymbol }) {
 // ---- 市场温度 tab：大盘指数 + 板块轮动 ----
 // 按用户给的checklist：指数/板块在20/50/200日线上下方、均线方向、高点低点是否抬高、
 // 距离最近阻力支撑多远、近期放量下跌天数——板块当成"个股"一样分析，附带MA filter。
+
+// ================= 个股分析（新版）：日内 / 波段 / 长线 =================
+// 每个维度：A 图上画线（支撑压力/趋势线/平台/缺口）→ B 结构（筑底/上升/顶部/下跌）→ C 建议（M→V→P）
+const TONE_LABEL = { buy: "买入机会", hold: "持有", wait: "观望", reduce: "减仓/谨慎", avoid: "回避" };
+
+function HorizonChart({ view }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas || !view || !view.available) return;
+    const dpr = window.devicePixelRatio || 1;
+    const cssW = canvas.clientWidth || 360;
+    const cssH = 310;
+    canvas.width = cssW * dpr;
+    canvas.height = cssH * dpr;
+    const ctx = canvas.getContext("2d");
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, cssW, cssH);
+
+    const b = view.bars, N = b.close.length;
+    const ov = view.overlays, adv = view.advice;
+    const padL = 4, padR = 54;
+    const plotW = cssW - padL - padR;
+    const priceTop = 10, priceH = cssH * 0.68;
+    const volTop = priceTop + priceH + 8, volH = cssH * 0.13;
+    const axisTop = volTop + volH + 4;
+
+    const extra = [];
+    if (adv.tone === "buy") { if (adv.stop) extra.push(adv.stop); if (adv.target) extra.push(adv.target); }
+    if (ov.platform) { extra.push(ov.platform.top, ov.platform.bottom); }
+    let hi = Math.max(...b.high, ...extra), lo = Math.min(...b.low, ...extra);
+    const pad = (hi - lo) * 0.05 || 1;
+    hi += pad; lo -= pad;
+    const x = (i) => padL + ((i + 0.5) / N) * plotW;
+    const y = (p) => priceTop + priceH - ((p - lo) / (hi - lo)) * priceH;
+    const inRange = (p) => p >= lo && p <= hi;
+
+    function tag(text, px, py, color, align) {
+      ctx.font = "10px monospace";
+      const w = ctx.measureText(text).width + 6;
+      const bx = align === "left" ? px : px - w;
+      ctx.fillStyle = "rgba(10,12,16,.82)";
+      ctx.fillRect(bx, py - 8, w, 14);
+      ctx.fillStyle = color;
+      ctx.fillText(text, bx + 3, py + 3);
+    }
+    function hLine(price, color, label, dash) {
+      if (!inRange(price)) return;
+      ctx.setLineDash(dash || [5, 4]);
+      ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = 1.2;
+      ctx.moveTo(padL, y(price)); ctx.lineTo(padL + plotW, y(price)); ctx.stroke();
+      ctx.setLineDash([]);
+      if (label) tag(label, padL + 2, y(price) - 1, color, "left");
+    }
+
+    // 平台整理框
+    if (ov.platform) {
+      const p = ov.platform;
+      ctx.fillStyle = "rgba(232,169,59,.10)";
+      ctx.fillRect(x(p.start), y(p.top), x(p.end) - x(p.start), y(p.bottom) - y(p.top));
+      ctx.setLineDash([3, 3]); ctx.strokeStyle = "rgba(232,169,59,.7)"; ctx.lineWidth = 1;
+      ctx.strokeRect(x(p.start), y(p.top), x(p.end) - x(p.start), y(p.bottom) - y(p.top));
+      ctx.setLineDash([]);
+      // 平台靠右时标签放在框左边，免得跟右侧价格轴叠在一起
+      if (x(p.start) > plotW * 0.6) tag("平台 " + p.bars + "根", x(p.start) - 3, y(p.top) + 10, "#E8A93B", "right");
+      else tag("平台 " + p.bars + "根", x(p.start) + 2, y(p.top) + 10, "#E8A93B", "left");
+    }
+    // 未回补缺口
+    ov.gaps.forEach((g) => {
+      ctx.fillStyle = "rgba(91,157,249,.16)";
+      ctx.fillRect(x(g.i), y(g.top), padL + plotW - x(g.i), Math.max(2, y(g.bottom) - y(g.top)));
+      tag("缺口", padL + plotW - 4, y(g.top) - 2, "#5B9DF9", "right");
+    });
+    // 支撑 / 压力
+    ov.levels.forEach((l) => {
+      const isSup = l.kind === "support";
+      hLine(l.price, isSup ? "#2FD675" : "#FF5C5C", (isSup ? "支撑 " : "压力 ") + fmt(l.price) + (l.touches > 1 ? " ×" + l.touches : ""));
+    });
+    // 建议里的止损/目标
+    if (adv.tone === "buy") {
+      if (adv.stop) hLine(adv.stop, "#FF9F5C", "止损 " + fmt(adv.stop), [2, 3]);
+      if (adv.target) hLine(adv.target, "#5BE0D8", "目标 " + fmt(adv.target), [2, 3]);
+    }
+
+    // 均线
+    function line(arr, color, w) {
+      ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = w || 1.3;
+      let on = false;
+      arr.forEach((v, i) => {
+        if (v == null || isNaN(v)) return;
+        if (!on) { ctx.moveTo(x(i), y(v)); on = true; } else ctx.lineTo(x(i), y(v));
+      });
+      ctx.stroke();
+    }
+    line(b.maSlow, "#5B9DF9");
+    line(b.maFast, "#E8A93B");
+    if (ov.vwap) line(ov.vwap, "#B183FF", 1.2);
+
+    // K线
+    const bw = Math.max(1.2, Math.min(8, (plotW / N) * 0.66));
+    for (let i = 0; i < N; i++) {
+      const up = b.close[i] >= b.open[i];
+      const col = up ? "#2FD675" : "#FF5C5C";
+      ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x(i), y(b.high[i])); ctx.lineTo(x(i), y(b.low[i])); ctx.stroke();
+      const t = y(Math.max(b.open[i], b.close[i])), bt = y(Math.min(b.open[i], b.close[i]));
+      ctx.fillRect(x(i) - bw / 2, t, bw, Math.max(1, bt - t));
+    }
+    // 趋势线（画在K线上面）
+    ov.lines.forEach((l) => {
+      const col = l.broken ? "#7C8494" : l.type === "up" ? "#7CFFB0" : "#FF8A8A";
+      ctx.beginPath(); ctx.strokeStyle = col; ctx.lineWidth = 1.8;
+      if (l.broken) ctx.setLineDash([6, 4]);
+      ctx.moveTo(x(l.x1), y(l.y1)); ctx.lineTo(x(l.x2), y(l.y2)); ctx.stroke();
+      ctx.setLineDash([]);
+      if (inRange(l.y2)) tag(l.label, padL + plotW - 4, y(l.y2) + (l.type === "up" ? 12 : -8), col, "right");
+    });
+
+    // 成交量
+    const maxV = Math.max(...b.volume) || 1;
+    for (let i = 0; i < N; i++) {
+      const hgt = (b.volume[i] / maxV) * volH;
+      ctx.fillStyle = b.close[i] >= b.open[i] ? "rgba(47,214,117,.5)" : "rgba(255,92,92,.5)";
+      ctx.fillRect(x(i) - Math.max(0.8, bw / 2), volTop + volH - hgt, Math.max(1.6, bw), hgt);
+    }
+
+    // 右侧价格轴 + 最新价标签
+    ctx.fillStyle = "#7C8494"; ctx.font = "10px monospace"; ctx.textAlign = "left";
+    for (let t = 0; t <= 4; t++) {
+      const p = lo + ((hi - lo) * t) / 4;
+      ctx.fillText(fmt(p), padL + plotW + 4, y(p) + 3);
+    }
+    const last = b.close[N - 1];
+    ctx.fillStyle = b.close[N - 1] >= b.open[N - 1] ? "#2FD675" : "#FF5C5C";
+    ctx.fillRect(padL + plotW + 1, y(last) - 7, padR - 1, 14);
+    ctx.fillStyle = "#0A0C10"; ctx.font = "bold 10px monospace";
+    ctx.fillText(fmt(last), padL + plotW + 4, y(last) + 3);
+
+    // 日期轴
+    ctx.fillStyle = "#7C8494"; ctx.font = "10px monospace"; ctx.textAlign = "center";
+    const ticks = Math.min(5, N);
+    for (let t = 0; t < ticks; t++) {
+      const i = Math.round((t / (ticks - 1 || 1)) * (N - 1));
+      const d = b.dates[i] || "";
+      let label = d.slice(5, 10);
+      if (view.key === "day") {
+        try { label = new Date(d).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hour12: false }); } catch (e) {}
+      } else if (view.key === "long") label = d.slice(2, 10);
+      ctx.fillText(label, Math.min(Math.max(x(i), 22), padL + plotW - 18), axisTop + 10);
+    }
+    ctx.textAlign = "left";
+    // 日内：两个交易日之间画分隔线
+    if (view.key === "day") {
+      for (let i = 1; i < N; i++) if (b.dates[i].slice(0, 10) !== b.dates[i - 1].slice(0, 10)) {
+        ctx.setLineDash([2, 3]); ctx.strokeStyle = "#3a4250"; ctx.beginPath(); ctx.moveTo(x(i) - 1, priceTop); ctx.lineTo(x(i) - 1, volTop + volH); ctx.stroke(); ctx.setLineDash([]);
+      }
+    }
+  }, [view]);
+  return <canvas ref={ref} className="hzCanvas" height={310} />;
+}
+
+function StockView({ data, lang, hz, setHz }) {
+  const H = data.horizons;
+  if (!H) return <div className="note">这支股票的分析数据暂时不可用，请重试。</div>;
+  const order = [["day", tr(lang, "日内", "Day")], ["swing", tr(lang, "波段", "Swing")], ["long", tr(lang, "长线", "Long")]];
+  const view = H[hz];
+  const quant = data.quantSignalsToday || [];
+  const buyPats = (data.chartPatterns?.buyPatterns || []).filter((p) => p.fired);
+  const warnPats = (data.chartPatterns?.warnPatterns || []).filter((p) => p.fired);
+  return (
+    <div className="stockView">
+      <div className="hzChips">
+        {order.map(([k, label]) => {
+          const v = H[k];
+          const st = v && v.available ? v.structure : null;
+          return (
+            <button key={k} className={"hzChip" + (hz === k ? " active" : "")} onClick={() => setHz(k)}>
+              <span className="hzChipName">{label}</span>
+              {st ? <span className={"hzChipStruct tone-" + st.tone}>{st.icon} {st.label}</span> : <span className="hzChipStruct">—</span>}
+            </button>
+          );
+        })}
+      </div>
+
+      {!view || !view.available ? (
+        <div className="note" style={{ marginTop: 12 }}>{view && view.note ? view.note : "暂无数据"}</div>
+      ) : (
+        <>
+          <div className="hzCard">
+            <HorizonChart view={view} />
+            <div className="chartLegend">
+              <span><i style={{ background: "#E8A93B" }} />MA{view.maFastPeriod}{view.key === "long" ? "周" : ""}</span>
+              <span><i style={{ background: "#5B9DF9" }} />MA{view.maSlowPeriod}{view.key === "long" ? "周" : ""}</span>
+              {view.key === "day" && <span><i style={{ background: "#B183FF" }} />VWAP</span>}
+              <span><i style={{ background: "#2FD675", height: 6 }} />支撑</span>
+              <span><i style={{ background: "#FF5C5C", height: 6 }} />压力</span>
+              <span><i style={{ background: "#7CFFB0" }} />趋势线</span>
+              <span><i style={{ background: "#E8A93B", height: 6, opacity: 0.5 }} />平台</span>
+            </div>
+          </div>
+
+          <div className={"hzCard structCard tone-" + view.structure.tone}>
+            <div className="hzCardTitle">{tr(lang, "结构", "Structure")}</div>
+            <div className="structHead">
+              <span className={"structBadge tone-" + view.structure.tone}>{view.structure.icon} {view.structure.label}</span>
+              <span className="structMode">{view.structure.modeText}</span>
+            </div>
+            <ul className="hzList">
+              {view.structure.reasons.map((r, i) => <li key={i}>{r}</li>)}
+            </ul>
+            <div className="hzCardTitle" style={{ marginTop: 10 }}>{tr(lang, "量价", "Volume")}</div>
+            <ul className="hzList">
+              {view.volume.notes.map((r, i) => <li key={i}>{r}</li>)}
+            </ul>
+          </div>
+
+          <div className={"hzCard adviceCard tone-" + view.advice.tone}>
+            <div className="hzCardTitle">{tr(lang, "建议", "Advice")}</div>
+            <div className="adviceVerdict">{view.advice.verdict}</div>
+            <div className="adviceHeadline">{view.advice.headline}</div>
+            {(view.advice.entry || view.advice.stop || view.advice.target) && (
+              <div className="adviceGrid">
+                {view.advice.entry && <div><span>{tr(lang, "买点", "Entry")}</span><b>${fmt(view.advice.entry)}</b></div>}
+                {view.advice.stop && <div><span>{tr(lang, "止损", "Stop")}</span><b className="down">${fmt(view.advice.stop)}</b></div>}
+                {view.advice.target && <div><span>{tr(lang, "目标", "Target")}</span><b className="up">${fmt(view.advice.target)}</b></div>}
+                {view.advice.rr && <div><span>R:R</span><b>1:{fmt(view.advice.rr, 1)}</b></div>}
+              </div>
+            )}
+            {view.advice.riskPct != null && (
+              <div className="adviceSub">每股风险 {fmt(view.advice.riskPct, 1)}% → 单笔最大亏损按总资金 1% 算，仓位上限约占总资金 {fmt(view.advice.posPct, 0)}%</div>
+            )}
+            {view.advice.resistanceAhead && <div className="adviceSub">注意：到目标前上方 ${fmt(view.advice.resistanceAhead)} 有压力位</div>}
+            {view.advice.trigger && <div className="adviceSub">触发条件：放量站上 ${fmt(view.advice.trigger)}{view.advice.stop ? `；失效位 $${fmt(view.advice.stop)}` : ""}</div>}
+            {!view.advice.entry && view.advice.stop && !view.advice.trigger && <div className="adviceSub">认错位（跌破则离场）：${fmt(view.advice.stop)}</div>}
+            {view.advice.gapNotes.length > 0 && (
+              <ul className="hzList" style={{ marginTop: 8 }}>
+                {view.advice.gapNotes.map((g, i) => <li key={i}>{g}</li>)}
+              </ul>
+            )}
+          </div>
+
+          {hz === "swing" && (quant.length > 0 || buyPats.length > 0 || warnPats.length > 0) && (
+            <div className="hzCard">
+              <div className="hzCardTitle">{tr(lang, "买卖信号 / 形态机会（今日触发）", "Signals / Patterns firing today")}</div>
+              {quant.map((s, i) => {
+                const cf = confluenceCount(s);
+                return (
+                  <div key={"q" + i} className="sigRow">
+                    <div className="sigName">{cf ? cf.stars + " " : ""}{s.strategy}{cf ? "（" + cf.label + "）" : ""}</div>
+                    <div className="sigNums">买 ${fmt(s.buy)} · 止损 ${fmt(s.stop)} · 目标 ${fmt(s.target)}</div>
+                  </div>
+                );
+              })}
+              {buyPats.map((p, i) => (
+                <div key={"b" + i} className="sigRow">
+                  <div className="sigName">{p.type}{p.confirmed ? "（已确认）" : "（临近触发）"}</div>
+                  <div className="sigNums">买 ${fmt(p.buy)} · 止损 ${fmt(p.stop)} · 目标 ${fmt(p.target)}</div>
+                </div>
+              ))}
+              {warnPats.map((p, i) => (
+                <div key={"w" + i} className="sigRow warn">
+                  <div className="sigName">⚠ {p.type}</div>
+                  <div className="sigNums">{p.reason}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 function MATag({ row, lang }) {
   if (!row || row.value == null) return <span className="maTag unknown">MA{row ? row.period : "?"} —</span>;
   const dir = row.slope === "rising" ? "↑" : row.slope === "falling" ? "↓" : "→";
@@ -1428,6 +1701,7 @@ export default function Home() {
 
   const [tab, setTab] = useState("swing");
   const [mainTab, setMainTab] = useState("basic");
+  const [hz, setHz] = useState("swing"); // 个股分析当前看哪个维度：day / swing / long
   const [appTab, setAppTab] = useState("stock"); // stock=个股分析 / market=市场温度 / screener=screener / quant=量化交易
   const [quant, setQuant] = useState(null);
   const [quantPrices, setQuantPrices] = useState({});
@@ -1689,41 +1963,30 @@ export default function Home() {
   const actionableWarnPatterns = data ? (data.chartPatterns?.warnPatterns || []).filter((p) => p.fired) : [];
 
   async function askClaude() {
-    if (!data || !tf) return;
+    if (!data || !data.horizons) return;
     const lines = [];
     lines.push(`股票：${data.symbol}（${data.name}）`);
     lines.push(`现价：$${fmt(data.price)}，今日 ${fmtPct(data.dayChangePct)}，本月 ${fmtPct(data.mtdPct)}，今年 ${fmtPct(data.ytdPct)}`);
     lines.push(`时间：${new Date(data.marketTime).toLocaleString("zh-CN")}（${data.dataDelayNote}）`);
-    lines.push("");
-    lines.push(`价格位置：距52周高点 ${fmtPct(data.location.pctFromHigh52)}，距52周低点 ${fmtPct(data.location.pctFromLow52)}，52周区间位置 ${fmt(data.location.rangePosition52, 0)}%`);
-    lines.push(`成交量：今日/20日均量 ${data.volume.volRatio ? data.volume.volRatio.toFixed(2) + "x" : "—"}，量能状态 ${data.volume.volState}，流动性 ${data.liquidity.label}`);
-    lines.push("");
-    lines.push(`分析维度：${TABS.find((t) => t.key === tab).label}`);
-    lines.push(`Weinstein阶段：${tf.stage?.name || "—"}`);
-    if (tf.location) lines.push(`当前位置：${tf.location.label} — ${tf.location.desc}`);
-    if (tf.structure) lines.push(`结构：${tf.structure.structTxt}，均线排列：${tf.structure.maAlign}`);
-    if (tf.supportResistance) lines.push(`支撑 $${fmt(tf.supportResistance.supVal)} / 压力 $${fmt(tf.supportResistance.resVal)}，是否突破：${tf.supportResistance.isBreakout ? "已放量突破" : tf.supportResistance.isBreakdown ? "已跌破支撑" : "未突破"}`);
-    if (tf.wyckoff) lines.push(`Wyckoff判断：${tf.wyckoff.phase} — ${tf.wyckoff.note}`);
-    if (tf.distributionCheck) lines.push(`出货/洗盘判断：${tf.distributionCheck.verdict}（${(tf.distributionCheck.evidence || []).join(" ")}）`);
-    if (actionableBuyPatterns.length) {
+    [["day", "日内(5分钟线)"], ["swing", "波段(日线)"], ["long", "长线(周线)"]].forEach(([k, label]) => {
+      const v = data.horizons[k];
       lines.push("");
-      lines.push("今日识别到的经典形态机会：");
-      actionableBuyPatterns.slice(0, 3).forEach((p) => {
-        lines.push(`- ${p.type}（${p.confirmed ? "已确认" : "临近触发"}）：买入价 $${fmt(p.buy)}，止损 $${fmt(p.stop)}，目标 $${fmt(p.target)}，风险 ${fmt(p.risk)}%。${p.reason}`);
-      });
-    }
-    if (actionableWarnPatterns.length) {
-      actionableWarnPatterns.slice(0, 2).forEach((p) => {
-        lines.push(`- [规避信号] ${p.type}：${p.reason}`);
-      });
-    }
-    lines.push("");
-    if (tf.gaps && tf.gaps.length) {
+      if (!v || !v.available) { lines.push(`【${label}】暂无数据`); return; }
+      lines.push(`【${label}】结构：${v.structure.label}（${v.structure.modeText}）`);
+      v.structure.reasons.forEach((r) => lines.push(`- ${r}`));
+      v.volume.notes.forEach((r) => lines.push(`- 量价：${r}`));
+      const lv = v.overlays.levels.map((l) => `${l.kind === "support" ? "支撑" : "压力"} $${fmt(l.price)}`).join("，");
+      if (lv) lines.push(`- 关键位：${lv}`);
+      if (v.overlays.platform) lines.push(`- 平台：$${fmt(v.overlays.platform.bottom)}–$${fmt(v.overlays.platform.top)}（${v.overlays.platform.bars}根，${{ inside: "仍在平台内", up: "已向上突破", down: "已向下跌破" }[v.overlays.platform.status]}）`);
+      v.overlays.lines.forEach((l) => lines.push(`- ${l.label}：现在约 $${fmt(l.y2)}`));
+      lines.push(`- 建议：${v.advice.verdict}。${v.advice.headline}` + (v.advice.entry ? `（买点 $${fmt(v.advice.entry)}，止损 $${fmt(v.advice.stop)}，目标 $${fmt(v.advice.target)}）` : ""));
+      (v.advice.gapNotes || []).forEach((g) => lines.push(`- ${g}`));
+    });
+    const quantSig = data.quantSignalsToday || [];
+    if (quantSig.length) {
       lines.push("");
-      lines.push("近期跳空缺口：");
-      tf.gaps.forEach((g) => {
-        lines.push(`- ${g.date}（${g.barsAgo}日前）${g.direction} ${fmt(Math.abs(g.gapPct), 1)}%，缺口区间 $${fmt(g.gapBottom)}-$${fmt(g.gapTop)}。${g.filled ? `已于 ${g.filledDate} 回补。` : `尚未回补，距回补还差约 ${fmt(Math.abs(g.distToFillPct), 1)}%。`}`);
-      });
+      lines.push("今日触发的量化信号：");
+      quantSig.forEach((s2) => lines.push(`- ${s2.strategy}：买 $${fmt(s2.buy)}，止损 $${fmt(s2.stop)}，目标 $${fmt(s2.target)}`));
     }
     lines.push("");
     lines.push("以上是我的股票分析工具给出的数据，请结合这些信息帮我分析一下。");
@@ -1889,7 +2152,6 @@ export default function Home() {
                     updateFolders(next);
                   }}
                 >⭐</button>
-                <button className={"iconToggleBtn" + (positionSummary(data.symbol).shares > 0 ? " on" : "")} title="持有" onClick={() => setMainTab("analysis")}>📊</button>
                 <button className={"iconToggleBtn" + (quant && quant.list.includes(data.symbol) ? " on" : "")} title="量化" onClick={() => toggleQuantList(data.symbol)}>🤖</button>
               </div>
               <div className="name">{data.name}</div>
@@ -1908,338 +2170,7 @@ export default function Home() {
           <button className="askClaudeBtn" onClick={askClaude}>💬 复制分析摘要 + 问 Claude</button>
           {askClaudeStatus && <div className="note" style={{ marginBottom: 10 }}>{askClaudeStatus}</div>}
 
-          <div className="mainTabs">
-            <button className={mainTab === "basic" ? "active" : ""} onClick={() => setMainTab("basic")}>{tr(lang, "基础", "Basics")}</button>
-            <button className={mainTab === "analysis" ? "active" : ""} onClick={() => setMainTab("analysis")}>{tr(lang, "分析（持仓）", "Positions")}</button>
-            <button className={mainTab === "quant" ? "active" : ""} onClick={() => setMainTab("quant")}>{tr(lang, "模拟量化", "Quant Sim")}</button>
-          </div>
-
-          {mainTab === "quant" ? (
-            <QuantTab quant={quant} quantPrices={quantPrices} quantCharts={quantCharts} onRefresh={loadQuant} onAdjustCapital={adjustQuantCapital} onReset={resetQuantAccount} onDeleteCampaign={deleteQuantCampaign} quantStatus={quantStatus} currentSymbol={data.symbol} onToggleList={toggleQuantList} lang={lang} />
-          ) : mainTab === "analysis" ? (
-            <AnalysisTab
-              data={data}
-              tf={data.timeframes.swing}
-              summary={positionSummary(data.symbol)}
-              txnForm={txnForm}
-              setTxnForm={setTxnForm}
-              onAdd={() => addTransaction(data.symbol)}
-              onDelete={(id) => deleteTransaction(data.symbol, id)}
-              txnStatus={txnStatus}
-              chartMode={chartMode}
-              setChartMode={setChartMode}
-              lang={lang}
-            />
-          ) : (
-          <>
-          <CollapsibleSection title={<><span className="num">01</span> {tr(lang, "基本面", "Fundamentals")}</>} defaultOpen={false}>
-            <div className="row"><div className="k">{tr(lang, "1. 量能状态", "1. Volume State")}</div><div className="v">{data.volume.volState}{tr(lang, `（近10日异常放量 ${data.volume.anomDays} 天）`, ` (${data.volume.anomDays} anomalous-volume days in last 10)`)}</div></div>
-            <div className="row"><div className="k">{tr(lang, "2. 成交量", "2. Volume")}</div><div className="v">{tr(lang, "今日/20日均量", "Today / 20d avg")} {data.volume.volRatio ? data.volume.volRatio.toFixed(2) + "x" : "—"}</div></div>
-            <div className="row"><div className="k">{tr(lang, "3. 流动性", "3. Liquidity")}</div><div className="v">${fmtBig(data.liquidity.avgDollarVol)}/{tr(lang, "日", "day")} · {data.liquidity.label}</div></div>
-          </CollapsibleSection>
-
-          <div className="tabs">
-            {TABS.map((tItem) => (
-              <button key={tItem.key} className={"tab" + (tab === tItem.key ? " active" : "")} onClick={() => setTab(tItem.key)}>{tItem.label[lang]}</button>
-            ))}
-          </div>
-
-          {tab === "swing" && data.timeframes.swing.livermore && (
-            <div className="section" style={{ borderColor: "var(--gold)" }}>
-              <div className="secTitle">{tr(lang, "利弗莫尔趋势交易信号", "Livermore Trend Signal")}</div>
-              {(() => {
-                const lm = data.timeframes.swing.livermore;
-                return (
-                  <>
-                    <div className={"decisionBox " + lm.verdictClass}>
-                      <div className="verdict">{lm.stepLabel}</div>
-                      <div className="reason">{lm.note}</div>
-                      <div className="metrics">
-                        <div className="metric"><div className="k">{tr(lang, "关键点位", "Key Level")}</div><div className="v">${fmt(lm.keyResistance)}</div></div>
-                        <div className="metric"><div className="k">{lm.step >= 4 ? tr(lang, "移动止损", "Trailing Stop") : tr(lang, "止损/参考支撑", "Stop / Support Ref")}</div><div className="v">{lm.stop ? "$" + fmt(lm.stop) : "—"}</div></div>
-                        <div className="metric"><div className="k">{tr(lang, "买入参考", "Buy Reference")}</div><div className="v">{lm.buy ? "$" + fmt(lm.buy) : "—"}</div></div>
-                      </div>
-                    </div>
-                    <div className="note">{tr(lang, "五步法：①放量突破关键点轻仓试仓 → ②回踩不破趋势确认 → ③浮盈金字塔加仓 → ④移动止损守利润 → ⑤跌破关键点清仓离场。只顺大势，不抄底，不满仓赌，硬性止损。", "Five steps: ① light starter position on high-volume breakout of key level → ② pull back without breaking trend confirms it → ③ pyramid add-ons as it gains → ④ trail the stop to protect profit → ⑤ full exit if key level breaks. Trade with the trend, never bottom-fish, never full position, hard stops always.")}</div>
-                  </>
-                );
-              })()}
-            </div>
-          )}
-
-          <CollapsibleSection title={<><span className="num">02</span> {tr(lang, "技术面", "Technicals")} · {TABS.find((tItem) => tItem.key === tab).label[lang]}</>} defaultOpen={false}>
-          {dayUnavailable ? (
-            <div className="section"><div className="note">{tf.note}</div></div>
-          ) : (
-            <>
-              <StageGauge stage={tf.stage} />
-
-              {tab === "swing" && tf.location && (
-                <div className={"locationBadge loc-" + tf.location.key}>
-                  <div className="locLabel">{tr(lang, "当前位置：", "Current location: ")}{tf.location.label}</div>
-                  <div className="locDesc">{tf.location.desc}</div>
-                </div>
-              )}
-
-              <CollapsibleSection title={tr(lang, "结构 & 支撑压力/Wyckoff/MACD/RSI", "Structure & Support-Resistance / Wyckoff / MACD / RSI")} defaultOpen={false}>
-                <div className="note">
-                  {tab === "long" && tr(lang, "基于近2年（约500交易日），均线用 MA50/MA200。", "Based on ~2 years (~500 trading days); MAs are MA50/MA200.")}
-                  {tab === "swing" && tr(lang, "基于近7个月（约150交易日），均线用 MA20/MA50。", "Based on ~7 months (~150 trading days); MAs are MA20/MA50.")}
-                  {tab === "day" && "基于今日盘中5分钟K线（延迟数据）。"}
-                </div>
-                <div className="twoCol">
-                  <div>
-                    <div className="colHead">结构 & 排列</div>
-                    {isDayTab && (
-                      <>
-                        <div className="row"><div className="k">开/高/低</div><div className="v">${fmt(tf.sessionOpen)} / ${fmt(tf.sessionHigh)} / ${fmt(tf.sessionLow)}</div></div>
-                        <div className="row"><div className="k">VWAP</div><div className="v">${fmt(tf.vwap)}（{fmtPct(tf.priceVsVwapPct)}）</div></div>
-                      </>
-                    )}
-                    <div className="row"><div className="k">结构判断</div><div className="v">{tf.structure.structTxt}</div></div>
-                    <div className="row"><div className="k">{isDayTab ? "日内区间" : "均线排列"}</div><div className="v">{tf.structure.maAlign}</div></div>
-                    {!isDayTab && (
-                      <div>
-                        {tf.patterns.map((p, i) => (
-                          <span key={i} className={"tag" + (p.conf === "高" ? " hi" : p.conf === "中" ? " warn" : "")}>
-                            {p.name}{p.conf !== "—" ? " · " + p.conf : ""}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  <div>
-                    <div className="colHead">支撑压力 · Wyckoff</div>
-                    <div className="row"><div className="k">支撑 / 压力</div><div className="v">${fmt(tf.supportResistance.supVal)} / ${fmt(tf.supportResistance.resVal)}</div></div>
-                    <div className="row"><div className="k">是否突破</div><div className="v">
-                      {tf.supportResistance.isBreakout ? <span className="up">已放量突破</span> : tf.supportResistance.isBreakdown ? <span className="down">已跌破支撑</span> : "未突破"}
-                    </div></div>
-                    <div className="note">突破条件：收盘价 &gt; ${fmt(tf.supportResistance.resVal)} 且当日成交量 ≥ 1.3倍20日均量。</div>
-                    <div className="row"><div className="k">Wyckoff</div><div className="v">{tf.wyckoff.phase}</div></div>
-                    <div className="note">{tf.wyckoff.note}</div>
-                    {tf.macdRsi && (
-                      <>
-                        <div className="row"><div className="k">MACD</div><div className="v">{tf.macdRsi.macdRead}</div></div>
-                        <div className="row"><div className="k">RSI(14)</div><div className="v">{tf.macdRsi.rsiRead}</div></div>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </CollapsibleSection>
-
-              {tab === "swing" && tf.distributionCheck && (
-                <div className="section">
-                  <div className="secTitle"><span className="num">·</span> 出货 vs 洗盘 判断</div>
-                  <div className={"decisionBox " + tf.distributionCheck.verdictClass}>
-                    <div className="verdict" style={{ fontSize: 15 }}>{tf.distributionCheck.verdict}</div>
-                  </div>
-                  {tf.distributionCheck.evidence.map((e, i) => (
-                    <div key={i} className="note" style={{ marginTop: i === 0 ? 10 : 4 }}>• {e}</div>
-                  ))}
-                  <div className="note" style={{ marginTop: 8 }}>基于日线量价的 Effort vs Result 测试（放量异动出现在高位还是低位、之后有没有延续），无法做到逐笔盘口级别的判断，仅供参考。</div>
-                </div>
-              )}
-
-              {tab === "swing" && tf.gaps && tf.gaps.length > 0 && (
-                <div className="section">
-                  <div className="secTitle"><span className="num">·</span> 跳空缺口</div>
-                  {tf.gaps.map((g, i) => (
-                    <div key={i} className="row">
-                      <div className="k">{g.date}（{g.barsAgo}日前）{g.direction} {fmt(Math.abs(g.gapPct), 1)}%</div>
-                      <div className="v">
-                        ${fmt(g.gapBottom)}-${fmt(g.gapTop)}
-                        {g.filled ? <span className="up"> · 已回补</span> : <span className="down"> · 未回补（差{fmt(Math.abs(g.distToFillPct), 1)}%）</span>}
-                      </div>
-                    </div>
-                  ))}
-                  <div className="note">缺口不一定会回补，趋势极强时可能长期不补；仅供参考。</div>
-                </div>
-              )}
-
-              <div className="section">
-                <div className="secTitle">买点信号 & 形态机会</div>
-
-                {tab === "swing" && tf.bottomReversalChecklist && (
-                  <div className="signalsBox">
-                    <div className="signalsTitle">底部反转检验清单</div>
-                    {tf.bottomReversalChecklist.checklist.map((item, i) => (
-                      <div key={i} className="checklistRow">
-                        <span className={"checkMark " + (item.pass === true ? "yes" : item.pass === false ? "no" : "pending")}>
-                          {item.pass === true ? "✓" : item.pass === false ? "✕" : "…"}
-                        </span>
-                        <div>
-                          <div className="checklistQ">{i + 1}. {item.q}</div>
-                          <div className="checklistDetail">{item.detail}</div>
-                        </div>
-                      </div>
-                    ))}
-                    <div className={"decisionBox " + tf.bottomReversalChecklist.verdictClass} style={{ marginTop: 10 }}>
-                      <div className="verdict">{tf.bottomReversalChecklist.verdict}</div>
-                      {tf.bottomReversalChecklist.buy && (
-                        <div className="metrics">
-                          <div className="metric"><div className="k">买入参考价</div><div className="v">${fmt(tf.bottomReversalChecklist.buy)}</div></div>
-                          <div className="metric"><div className="k">止损价</div><div className="v">${fmt(tf.bottomReversalChecklist.stop)}</div></div>
-                          <div className="metric"><div className="k">目标价</div><div className="v">${fmt(tf.bottomReversalChecklist.target)}</div></div>
-                        </div>
-                      )}
-                    </div>
-                    <div className="note">仅适用于"可能正在筑底/反转"的场景（对已经在强趋势中的股票参考意义有限），六项里前五项基本通过 + 第六项突破站稳，才算真正确认。</div>
-                  </div>
-                )}
-
-                {tab === "swing" && tf.topReversalChecklist && (
-                  <div className="signalsBox">
-                    <div className="signalsTitle">顶部反转检验清单（做空/规避依据）</div>
-                    {tf.topReversalChecklist.checklist.map((item, i) => (
-                      <div key={i} className="checklistRow">
-                        <span className={"checkMark " + (item.pass === true ? "yes" : item.pass === false ? "no" : "pending")}>
-                          {item.pass === true ? "✓" : item.pass === false ? "✕" : "…"}
-                        </span>
-                        <div>
-                          <div className="checklistQ">{i + 1}. {item.q}</div>
-                          <div className="checklistDetail">{item.detail}</div>
-                        </div>
-                      </div>
-                    ))}
-                    <div className={"decisionBox " + tf.topReversalChecklist.verdictClass} style={{ marginTop: 10 }}>
-                      <div className="verdict">{tf.topReversalChecklist.verdict}</div>
-                      {tf.topReversalChecklist.sellRef && (
-                        <div className="metrics">
-                          <div className="metric"><div className="k">做空/清仓参考价</div><div className="v">${fmt(tf.topReversalChecklist.sellRef)}</div></div>
-                          <div className="metric"><div className="k">止损价（上方）</div><div className="v">${fmt(tf.topReversalChecklist.stop)}</div></div>
-                          <div className="metric"><div className="k">目标价（下方）</div><div className="v">${fmt(tf.topReversalChecklist.target)}</div></div>
-                        </div>
-                      )}
-                    </div>
-                    <div className="note">仅适用于"可能正在见顶/派发"的场景，六项里前五项基本通过 + 第六项跌破站稳，才算真正确认。多头仓位在此建议规避或减仓；做空仅供有相应经验和风险承受能力的交易者参考。</div>
-                  </div>
-                )}
-
-                {tab === "swing" && tf.classicSignals && (
-                  <div className="signalsBox">
-                    <div className="signalsTitle">经典买点信号（ID / TR / VCP / 动量 / 52周新高）</div>
-                    {tf.classicSignals.todaySignal ? (
-                      <div className="signalCard buy">
-                        <div className="signalName">{tf.classicSignals.todaySignal.label}</div>
-                        <div className="signalRow"><span>买入价</span><span>${fmt(tf.classicSignals.todaySignal.buy)}</span></div>
-                        <div className="signalRow"><span>止损价</span><span>${fmt(tf.classicSignals.todaySignal.stop)}</span></div>
-                        <div className="signalRow"><span>风险</span><span>{fmt(tf.classicSignals.todaySignal.risk)}%</span></div>
-                        <div className="signalRow"><span>2R目标</span><span>${fmt(tf.classicSignals.todaySignal.target2R)}</span></div>
-                      </div>
-                    ) : tf.classicSignals.riskyToday ? (
-                      <div className="signalCard warn">
-                        <div className="signalName">{tf.classicSignals.riskyToday.label} · 风险偏大</div>
-                        <div className="signalRow"><span>买入价</span><span>${fmt(tf.classicSignals.riskyToday.buy)}</span></div>
-                        <div className="signalRow"><span>止损价</span><span>${fmt(tf.classicSignals.riskyToday.stop)}</span></div>
-                        <div className="signalRow"><span>风险</span><span>{fmt(tf.classicSignals.riskyToday.risk)}%（超过7%上限，建议减小仓位或等更紧凑的结构）</span></div>
-                      </div>
-                    ) : (
-                      <div className="note">今日没有触发新的低成本买点信号。</div>
-                    )}
-                    {tf.classicSignals.liveStatus && (
-                      <div className={"signalCard status-" + tf.classicSignals.liveStatus.status}>
-                        <div className="signalName">持仓状态跟踪（{tf.classicSignals.liveStatus.barsAgo}个交易日前的 {tf.classicSignals.liveStatus.label} 信号）</div>
-                        <div className="signalRow"><span>状态</span><span>{tf.classicSignals.liveStatus.status}</span></div>
-                        <div className="signalRow"><span>买入价 / 止损价 / 2R目标</span><span>${fmt(tf.classicSignals.liveStatus.buy)} / ${fmt(tf.classicSignals.liveStatus.stop)} / ${fmt(tf.classicSignals.liveStatus.target2R)}</span></div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {(() => {
-                  const quantToday = data.quantSignalsToday || [];
-                  if (quantToday.length === 0) return null;
-                  return (
-                    <div className="signalsBox">
-                      <div className="signalsTitle">量化引擎今日信号（跟候选池/回测用的是同一套判断）</div>
-                      {quantToday.map((qs, i) => {
-                        const conf = confluenceCount(qs);
-                        return (
-                          <div key={i} className={"signalCard" + (conf ? " confluence" : " buy")}>
-                            <div className="signalName">{conf && <span className="confluenceBadge">{conf.stars} {conf.label}</span>}{qs.strategy}</div>
-                            <div className="signalRow"><span>买入价</span><span>${fmt(qs.buy)}</span></div>
-                            <div className="signalRow"><span>止损价</span><span>${fmt(qs.stop)}</span></div>
-                            {qs.target != null && <div className="signalRow"><span>目标价</span><span>${fmt(qs.target)}</span></div>}
-                            {qs.rewardRiskRatio != null && <div className="signalRow"><span>盈亏比</span><span>1:{qs.rewardRiskRatio}</span></div>}
-                            {qs.bothMAFired && <div className="note">⭐ {qs.secondaryMAStrategy}同一天也满足条件（止损${fmt(qs.secondaryMAStop)}），已按风险更小的一个计算</div>}
-                            {qs.confluenceWith && qs.confluenceWith.length > 0 && <div className="note">⭐ 同一天还触发了：{qs.confluenceWith.join("、")}</div>}
-                            <div className="note">{qs.reason}</div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  );
-                })()}
-
-                {(() => {
-                  const buyList = actionableBuyPatterns.slice(0, 2);
-                  const warnList = actionableWarnPatterns.slice(0, 1);
-                  if (buyList.length === 0 && warnList.length === 0) {
-                    return (
-                      <div className="signalsBox">
-                        <div className="signalsTitle">今日经典形态机会</div>
-                        <div className="note">今天没有识别到明确的经典形态买入/规避信号，参考上面04的结论即可。</div>
-                      </div>
-                    );
-                  }
-                  return (
-                    <div className="signalsBox">
-                      <div className="signalsTitle">今日经典形态机会</div>
-                      <div className="note" style={{ marginBottom: 8 }}>点击下面的卡片，图表会高亮对应形态的区间和止损/目标线。</div>
-                      {buyList.map((p, i) => (
-                        <div
-                          key={i}
-                          className={"signalCard clickable" + (p.confirmed ? " buy" : " warn") + ((selectedPatternType || buyList[0].type) === p.type ? " selected" : "")}
-                          onClick={() => setSelectedPatternType(p.type)}
-                        >
-                          <div className="signalName">{p.type}{p.confirmed ? " · 已确认（放量突破）" : " · 临近触发"}{p.meetsRR === false && " · ⚠仅供参考"}</div>
-                          <div className="signalRow"><span>买入价</span><span>${fmt(p.buy)}</span></div>
-                          <div className="signalRow"><span>止损价</span><span>${fmt(p.stop)}</span></div>
-                          <div className="signalRow"><span>目标价</span><span>${fmt(p.target)}</span></div>
-                          <div className="signalRow"><span>风险</span><span>{fmt(p.risk)}%</span></div>
-                          {p.rrRatio != null && <div className="signalRow"><span>盈亏比</span><span>1:{p.rrRatio}</span></div>}
-                          {p.meetsRR === false && <div className="note" style={{ color: "var(--down)" }}>⚠盈亏比不足1:1.5，仅供参考，量化引擎不会据此自动开仓</div>}
-                          <div className="note">{p.reason} 若价格跌破 ${fmt(p.stop)}，形态视为失效，应离场观望。</div>
-                        </div>
-                      ))}
-                      {warnList.map((p, i) => (
-                        <div key={"w" + i} className={"signalCard" + (p.breakdown ? " down" : " warn")}>
-                          <div className="signalName">{p.type}{p.breakdown ? " · 已跌破颈线，规避" : " · 临近破位，谨慎"}</div>
-                          <div className="note">{p.reason}</div>
-                        </div>
-                      ))}
-                      <div className="note">形态基于价格拐点算法识别，仅展示今日已触发/临近触发的，仅供参考，建议结合下方图表复核。</div>
-                    </div>
-                  );
-                })()}
-
-                {!isDayTab && (
-                  <Chart
-                    ref={chartRef}
-                    chart={data.chart}
-                    sup={tf.supportResistance.supVal}
-                    res={tf.supportResistance.resVal}
-                    pattern={
-                      actionableBuyPatterns.find((p) => p.type === selectedPatternType) ||
-                      actionableBuyPatterns[0] ||
-                      (tab === "swing" && tf.livermore
-                        ? { points: [{ i: tf.livermore.keyPointIdx, price: tf.livermore.keyResistance, label: "关键点" }], stop: tf.livermore.stop, buy: tf.livermore.buy }
-                        : undefined)
-                    }
-                  />
-                )}
-                {!isDayTab && (
-                  <div style={{ marginTop: 10 }}>
-                    <button className="askClaudeBtn" onClick={copyChartImage}>📋 复制图表截图（可直接粘贴给 Claude）</button>
-                    {copyImgStatus && <div className="note">{copyImgStatus}</div>}
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-          </CollapsibleSection>
-          </>
-          )}
+          <StockView data={data} lang={lang} hz={hz} setHz={setHz} />
         </div>
       )}
       </>)}
