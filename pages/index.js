@@ -1012,8 +1012,92 @@ function BacktestPanel({ currentSymbol }) {
 // 每个维度：A 图上画线（支撑压力/趋势线/平台/缺口）→ B 结构（筑底/上升/顶部/下跌）→ C 建议（M→V→P）
 const TONE_LABEL = { buy: "买入机会", hold: "持有", wait: "观望", reduce: "减仓/谨慎", avoid: "回避" };
 
-function HorizonChart({ view }) {
+function HorizonChart({ view, resetKey }) {
   const ref = useRef(null);
+  // 缩放状态：count=屏幕上显示几根K线（0=全部），off=离最右边偏移几根（拖动看更早的K线）
+  const [zm, setZm] = useState({ count: 0, off: 0 });
+  const zmRef = useRef(zm);
+  zmRef.current = zm;
+  const totalRef = useRef(0);
+  totalRef.current = view && view.available ? view.bars.close.length : 0;
+  useEffect(() => { setZm({ count: 0, off: 0 }); }, [resetKey]);
+
+  function clampZ(z) {
+    const T = totalRef.current;
+    const minC = Math.min(15, T);
+    let count = !z.count || z.count > T ? T : Math.max(minC, z.count);
+    let off = Math.max(0, Math.min(T - count, z.off));
+    return { count, off };
+  }
+  function zoomBy(factor, anchorFrac) {
+    const T = totalRef.current; if (!T) return;
+    const z = clampZ(zmRef.current);
+    const nc = Math.max(Math.min(15, T), Math.min(T, z.count * factor));
+    const a = anchorFrac == null ? 1 : anchorFrac; // 默认以最右边（最新）为锚点
+    const s0 = T - z.off - z.count;
+    const idx = s0 + a * z.count;
+    const s1 = idx - a * nc;
+    setZm(clampZ({ count: nc, off: T - s1 - nc }));
+  }
+
+  // 手势：单指拖动=平移，双指捏合=缩放，滚轮=缩放，双击=还原
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    const pts = new Map();
+    let g = null;
+    const plotWOf = () => Math.max(50, canvas.clientWidth - 58);
+    const fracOf = (clientX) => {
+      const r = canvas.getBoundingClientRect();
+      return Math.max(0, Math.min(1, (clientX - r.left - 4) / plotWOf()));
+    };
+    function startGesture() {
+      const z = clampZ(zmRef.current);
+      const arr = [...pts.values()];
+      if (arr.length >= 2) {
+        const [a, b2] = arr;
+        g = { mode: "pinch", dist0: Math.max(10, Math.abs(a.x - b2.x)), z0: z, frac: fracOf((a.x + b2.x) / 2) };
+      } else if (arr.length === 1) {
+        g = { mode: "pan", x0: arr[0].x, z0: z };
+      } else g = null;
+    }
+    const down = (e) => { pts.set(e.pointerId, { x: e.clientX }); try { canvas.setPointerCapture(e.pointerId); } catch (_) {} startGesture(); };
+    const move = (e) => {
+      if (!pts.has(e.pointerId) || !g) return;
+      pts.set(e.pointerId, { x: e.clientX });
+      const T = totalRef.current;
+      if (g.mode === "pan" && pts.size === 1) {
+        const barW = plotWOf() / g.z0.count;
+        setZm(clampZ({ count: g.z0.count, off: g.z0.off + (e.clientX - g.x0) / barW }));
+      } else if (g.mode === "pinch" && pts.size >= 2) {
+        const [a, b2] = [...pts.values()];
+        const d = Math.max(10, Math.abs(a.x - b2.x));
+        const nc = Math.max(Math.min(15, T), Math.min(T, g.z0.count * (g.dist0 / d)));
+        const s0 = T - g.z0.off - g.z0.count;
+        const idx = s0 + g.frac * g.z0.count;
+        const s1 = idx - g.frac * nc;
+        setZm(clampZ({ count: nc, off: T - s1 - nc }));
+      }
+    };
+    const up = (e) => { pts.delete(e.pointerId); startGesture(); };
+    const wheel = (e) => { e.preventDefault(); zoomBy(Math.exp(e.deltaY * 0.0015), fracOf(e.clientX)); };
+    const dbl = () => setZm({ count: 0, off: 0 });
+    canvas.addEventListener("pointerdown", down);
+    canvas.addEventListener("pointermove", move);
+    canvas.addEventListener("pointerup", up);
+    canvas.addEventListener("pointercancel", up);
+    canvas.addEventListener("wheel", wheel, { passive: false });
+    canvas.addEventListener("dblclick", dbl);
+    return () => {
+      canvas.removeEventListener("pointerdown", down);
+      canvas.removeEventListener("pointermove", move);
+      canvas.removeEventListener("pointerup", up);
+      canvas.removeEventListener("pointercancel", up);
+      canvas.removeEventListener("wheel", wheel);
+      canvas.removeEventListener("dblclick", dbl);
+    };
+  }, []);
+
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas || !view || !view.available) return;
@@ -1026,7 +1110,10 @@ function HorizonChart({ view }) {
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, cssW, cssH);
 
-    const b = view.bars, N = b.close.length;
+    const b = view.bars, N0 = b.close.length;
+    const zc = clampZ(zm);
+    const S = Math.max(0, Math.min(N0 - 1, Math.round(N0 - zc.off - zc.count)));
+    const N = Math.max(1, Math.min(N0 - S, Math.round(zc.count)));
     const ov = view.overlays, adv = view.advice;
     const padL = 4, padR = 54;
     const plotW = cssW - padL - padR;
@@ -1036,11 +1123,12 @@ function HorizonChart({ view }) {
 
     const extra = [];
     if (adv.tone === "buy") { if (adv.stop) extra.push(adv.stop); if (adv.target) extra.push(adv.target); }
-    if (ov.platform) { extra.push(ov.platform.top, ov.platform.bottom); }
-    let hi = Math.max(...b.high, ...extra), lo = Math.min(...b.low, ...extra);
+    if (ov.platform && ov.platform.end >= S && ov.platform.start < S + N) { extra.push(ov.platform.top, ov.platform.bottom); }
+    const hiSl = b.high.slice(S, S + N), loSl = b.low.slice(S, S + N);
+    let hi = Math.max(...hiSl, ...extra), lo = Math.min(...loSl, ...extra);
     const pad = (hi - lo) * 0.05 || 1;
     hi += pad; lo -= pad;
-    const x = (i) => padL + ((i + 0.5) / N) * plotW;
+    const x = (i) => padL + ((i - S + 0.5) / N) * plotW;
     const y = (p) => priceTop + priceH - ((p - lo) / (hi - lo)) * priceH;
     const inRange = (p) => p >= lo && p <= hi;
 
@@ -1062,6 +1150,8 @@ function HorizonChart({ view }) {
       if (label) tag(label, padL + 2, y(price) - 1, color, "left");
     }
 
+    ctx.save();
+    ctx.beginPath(); ctx.rect(padL, 0, plotW, cssH); ctx.clip();
     // 平台整理框
     if (ov.platform) {
       const p = ov.platform;
@@ -1106,8 +1196,8 @@ function HorizonChart({ view }) {
     if (ov.vwap) line(ov.vwap, "#B183FF", 1.2);
 
     // K线
-    const bw = Math.max(1.2, Math.min(8, (plotW / N) * 0.66));
-    for (let i = 0; i < N; i++) {
+    const bw = Math.max(1.2, Math.min(14, (plotW / N) * 0.66));
+    for (let i = S; i < S + N; i++) {
       const up = b.close[i] >= b.open[i];
       const col = up ? "#2FD675" : "#FF5C5C";
       ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1;
@@ -1126,30 +1216,32 @@ function HorizonChart({ view }) {
     });
 
     // 成交量
-    const maxV = Math.max(...b.volume) || 1;
-    for (let i = 0; i < N; i++) {
+    const maxV = Math.max(...b.volume.slice(S, S + N)) || 1;
+    for (let i = S; i < S + N; i++) {
       const hgt = (b.volume[i] / maxV) * volH;
       ctx.fillStyle = b.close[i] >= b.open[i] ? "rgba(47,214,117,.5)" : "rgba(255,92,92,.5)";
       ctx.fillRect(x(i) - Math.max(0.8, bw / 2), volTop + volH - hgt, Math.max(1.6, bw), hgt);
     }
 
+    ctx.restore();
     // 右侧价格轴 + 最新价标签
     ctx.fillStyle = "#7C8494"; ctx.font = "10px monospace"; ctx.textAlign = "left";
     for (let t = 0; t <= 4; t++) {
       const p = lo + ((hi - lo) * t) / 4;
       ctx.fillText(fmt(p), padL + plotW + 4, y(p) + 3);
     }
-    const last = b.close[N - 1];
-    ctx.fillStyle = b.close[N - 1] >= b.open[N - 1] ? "#2FD675" : "#FF5C5C";
-    ctx.fillRect(padL + plotW + 1, y(last) - 7, padR - 1, 14);
+    const last = b.close[N0 - 1];
+    const ly = Math.max(priceTop + 7, Math.min(priceTop + priceH - 7, y(last)));
+    ctx.fillStyle = b.close[N0 - 1] >= b.open[N0 - 1] ? "#2FD675" : "#FF5C5C";
+    ctx.fillRect(padL + plotW + 1, ly - 7, padR - 1, 14);
     ctx.fillStyle = "#0A0C10"; ctx.font = "bold 10px monospace";
-    ctx.fillText(fmt(last), padL + plotW + 4, y(last) + 3);
+    ctx.fillText(fmt(last), padL + plotW + 4, ly + 3);
 
     // 日期轴
     ctx.fillStyle = "#7C8494"; ctx.font = "10px monospace"; ctx.textAlign = "center";
     const ticks = Math.min(5, N);
     for (let t = 0; t < ticks; t++) {
-      const i = Math.round((t / (ticks - 1 || 1)) * (N - 1));
+      const i = S + Math.round((t / (ticks - 1 || 1)) * (N - 1));
       const d = b.dates[i] || "";
       let label = d.slice(5, 10);
       if (view.key === "day") {
@@ -1160,15 +1252,26 @@ function HorizonChart({ view }) {
     ctx.textAlign = "left";
     // 日内：两个交易日之间画分隔线
     if (view.key === "day") {
-      for (let i = 1; i < N; i++) if (b.dates[i].slice(0, 10) !== b.dates[i - 1].slice(0, 10)) {
+      for (let i = S + 1; i < S + N; i++) if (b.dates[i].slice(0, 10) !== b.dates[i - 1].slice(0, 10)) {
         ctx.setLineDash([2, 3]); ctx.strokeStyle = "#3a4250"; ctx.beginPath(); ctx.moveTo(x(i) - 1, priceTop); ctx.lineTo(x(i) - 1, volTop + volH); ctx.stroke(); ctx.setLineDash([]);
       }
     }
-  }, [view]);
-  return <canvas ref={ref} className="hzCanvas" height={310} />;
+  }, [view, zm]);
+  const zoomed = zm.count && zm.count < totalRef.current;
+  return (
+    <div className="hzCanvasWrap">
+      <canvas ref={ref} className="hzCanvas" height={310} />
+      <div className="hzZoomBtns">
+        <span className="hzHint">双指缩放 · 拖动平移 · 双击还原</span>
+        <button onClick={() => zoomBy(0.7)}>＋</button>
+        <button onClick={() => zoomBy(1 / 0.7)}>－</button>
+        <button onClick={() => setZm({ count: 0, off: 0 })} disabled={!zoomed}>全部</button>
+      </div>
+    </div>
+  );
 }
 
-function StockView({ data, lang, hz, setHz }) {
+function StockView({ data, lang, hz, setHz, live }) {
   const H = data.horizons;
   if (!H) return <div className="note">这支股票的分析数据暂时不可用，请重试。</div>;
   const order = [["day", tr(lang, "日内", "Day")], ["swing", tr(lang, "波段", "Swing")], ["long", tr(lang, "长线", "Long")]];
@@ -1196,7 +1299,15 @@ function StockView({ data, lang, hz, setHz }) {
       ) : (
         <>
           <div className="hzCard">
-            <HorizonChart view={view} />
+            {hz === "day" && live && (
+              <div className="liveBar">
+                <span className={"liveDot" + (live.open ? " on" : "")} />
+                <span>{live.open ? "盘中 · 每45秒自动更新" : "休市 · 显示最近交易日"}</span>
+                <span className="liveTime">{live.last ? "更新 " + new Date(live.last).toLocaleTimeString("en-GB") : ""}</span>
+                <button onClick={live.onRefresh} disabled={live.busy}>{live.busy ? "…" : "刷新"}</button>
+              </div>
+            )}
+            <HorizonChart view={view} resetKey={data.symbol + ":" + hz} />
             <div className="chartLegend">
               <span><i style={{ background: "#E8A93B" }} />MA{view.maFastPeriod}{view.key === "long" ? "周" : ""}</span>
               <span><i style={{ background: "#5B9DF9" }} />MA{view.maSlowPeriod}{view.key === "long" ? "周" : ""}</span>
@@ -1701,7 +1812,11 @@ export default function Home() {
 
   const [tab, setTab] = useState("swing");
   const [mainTab, setMainTab] = useState("basic");
-  const [hz, setHz] = useState("swing"); // 个股分析当前看哪个维度：day / swing / long
+  const [hz, setHz] = useState("swing");
+  const [stockSub, setStockSub] = useState("analysis"); // analysis=分析 / position=持仓
+  const [lastFetch, setLastFetch] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const lastFetchRef = useRef(0); // 个股分析当前看哪个维度：day / swing / long
   const [appTab, setAppTab] = useState("stock"); // stock=个股分析 / market=市场温度 / screener=screener / quant=量化交易
   const [quant, setQuant] = useState(null);
   const [quantPrices, setQuantPrices] = useState({});
@@ -1945,6 +2060,7 @@ export default function Home() {
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "请求失败");
       setData(json);
+      setLastFetch(Date.now()); lastFetchRef.current = Date.now();
       loadPositions(json.symbol);
       setStatus("");
       saveRecent(symbol);
@@ -1955,6 +2071,42 @@ export default function Home() {
       setLoading(false);
     }
   }
+
+  // 美股盘中（美东 9:30–16:00 周一至周五）；加密货币/外汇24小时都算开盘
+  function isLive(sym) {
+    if (/-USD$|=X$/.test(sym || "")) return true;
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(new Date());
+      const g = (t) => parts.find((p) => p.type === t).value;
+      const mins = (parseInt(g("hour"), 10) % 24) * 60 + parseInt(g("minute"), 10);
+      return !["Sat", "Sun"].includes(g("weekday")) && mins >= 570 && mins < 960;
+    } catch (e) { return true; }
+  }
+  // 静默刷新：不清空页面，只换数据；放大/平移的位置保持不变
+  async function silentRefresh(sym) {
+    if (!sym) return;
+    setRefreshing(true);
+    try {
+      const res = await fetch(`/api/analyze?symbol=${encodeURIComponent(sym)}&_t=${Date.now()}`);
+      const json = await res.json();
+      if (res.ok) {
+        setData((prev) => (prev && prev.symbol === json.symbol ? json : prev));
+        setLastFetch(Date.now()); lastFetchRef.current = Date.now();
+      }
+    } catch (e) { /* 网络抖动就等下一轮 */ }
+    setRefreshing(false);
+  }
+  const liveSym = data ? data.symbol : null;
+  useEffect(() => {
+    if (appTab !== "stock" || !liveSym || hz !== "day" || stockSub !== "analysis") return;
+    const tick = () => { if (!document.hidden && isLive(liveSym)) silentRefresh(liveSym); };
+    // 切到日内、或从后台切回来时，如果数据超过20秒就立刻更新一次
+    if (Date.now() - lastFetchRef.current > 20000) tick();
+    const id = setInterval(tick, 45000);
+    const vis = () => { if (!document.hidden && Date.now() - lastFetchRef.current > 20000) tick(); };
+    document.addEventListener("visibilitychange", vis);
+    return () => { clearInterval(id); document.removeEventListener("visibilitychange", vis); };
+  }, [appTab, hz, stockSub, liveSym]);
 
   const tf = data ? data.timeframes[tab] : null;
   const isDayTab = tab === "day";
@@ -2170,7 +2322,27 @@ export default function Home() {
           <button className="askClaudeBtn" onClick={askClaude}>💬 复制分析摘要 + 问 Claude</button>
           {askClaudeStatus && <div className="note" style={{ marginBottom: 10 }}>{askClaudeStatus}</div>}
 
-          <StockView data={data} lang={lang} hz={hz} setHz={setHz} />
+          <div className="stockSubTabs">
+            <button className={stockSub === "analysis" ? "active" : ""} onClick={() => setStockSub("analysis")}>分析</button>
+            <button className={stockSub === "position" ? "active" : ""} onClick={() => setStockSub("position")}>持仓</button>
+          </div>
+          {stockSub === "position" ? (
+            <AnalysisTab
+              data={data}
+              tf={data.timeframes.swing}
+              summary={positionSummary(data.symbol)}
+              txnForm={txnForm}
+              setTxnForm={setTxnForm}
+              onAdd={() => addTransaction(data.symbol)}
+              onDelete={(id) => deleteTransaction(data.symbol, id)}
+              txnStatus={txnStatus}
+              chartMode={chartMode}
+              setChartMode={setChartMode}
+              lang={lang}
+            />
+          ) : (
+            <StockView data={data} lang={lang} hz={hz} setHz={setHz} live={{ open: isLive(data.symbol), last: lastFetch, busy: refreshing, onRefresh: () => silentRefresh(data.symbol) }} />
+          )}
         </div>
       )}
       </>)}
