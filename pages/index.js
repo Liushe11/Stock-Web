@@ -1413,13 +1413,28 @@ function Sparkline({ values, up }) {
 }
 
 // 一行一支。点开：checklist（均线/高低点/阻力支撑/放量下跌）+ 带均线和支撑压力的图 + 结构与建议
+// 个股 → 所属行业板块 / 概念板块（用 lib/universe.js 和 lib/themes.js 的名单）
+const SECTOR_ETF = { "科技": "XLK", "通讯": "XLC", "可选消费": "XLY", "必需消费": "XLP", "医疗": "XLV", "金融": "XLF", "工业": "XLI", "能源": "XLE", "公用事业": "XLU", "房地产": "XLRE", "材料": "XLB" };
+const SYM_SECTOR = (() => {
+  const U = require("../lib/universe");
+  const m = {};
+  Object.entries(U.SECTORS).forEach(([sec, str]) => str.split(/\s+/).filter(Boolean).forEach((x) => { if (!m[x]) m[x] = sec; }));
+  return m;
+})();
+function sectorInfoOf(sym) {
+  const { THEMES } = require("../lib/themes");
+  const sec = SYM_SECTOR[sym];
+  return { sec, etf: sec ? SECTOR_ETF[sec] : null, themes: THEMES.filter((t) => t.symbols.includes(sym)) };
+}
+
 function StructPill({ st, label }) {
   if (!st) return null;
   return <span className={"structPill tone-" + st.tone}>{label ? label + " " : ""}{st.icon}{st.label}</span>;
 }
 
-function MarketRow({ item, lang, sortPct, triple, isTheme, onPickSymbol }) {
+function MarketRow({ item, lang, sortPct, triple, isTheme, onPickSymbol, autoOpen }) {
   const [open, setOpen] = useState(false);
+  const wrapRef = useRef(null);
   const [det, setDet] = useState(null);
   const [detErr, setDetErr] = useState("");
   const [dhz, setDhz] = useState("swing");
@@ -1443,12 +1458,18 @@ function MarketRow({ item, lang, sortPct, triple, isTheme, onPickSymbol }) {
       } catch (e) { setDetErr(e.message); }
     }
   }
+  useEffect(() => {
+    if (!autoOpen) return;
+    if (!open) toggle();
+    const t = setTimeout(() => { if (wrapRef.current) wrapRef.current.scrollIntoView({ behavior: "smooth", block: "start" }); }, 350);
+    return () => clearTimeout(t);
+  }, [autoOpen]);
   if (item.error) return <div className="mktRow mktRowErr"><span>{item.name}</span><span className="note">{item.error}</span></div>;
   const pct = sortPct === "today" ? item.todayPct : sortPct === "ytd" ? item.ytdPct : sortPct === "3m" ? item.ret3m : item.mtdPct;
   const up = (pct || 0) >= 0;
   const slopeTxt = { rising: "↗", flat: "→", falling: "↘", unknown: "" };
   return (
-    <div className="mktRowWrap">
+    <div className="mktRowWrap" ref={wrapRef}>
       <div className="mktRow" onClick={toggle}>
         <div className="mktRowName">
           <div className="mktRowTitle">{item.name}</div>
@@ -1522,14 +1543,16 @@ function MarketRow({ item, lang, sortPct, triple, isTheme, onPickSymbol }) {
   );
 }
 
-function MarketTempTab({ lang, onPickSymbol }) {
+function MarketTempTab({ lang, onPickSymbol, focus }) {
   const [data, setData] = useState(null);
   const [status, setStatus] = useState(tr(lang, "加载中...", "Loading..."));
   const [maFilter, setMaFilter] = useState({ 20: false, 50: false, 200: false });
   const [sortBy, setSortBy] = useState("mtd");
-  const [secMode, setSecMode] = useState("industry"); // industry=行业板块 / theme=概念板块
+  const [secMode, setSecMode] = useState(focus && focus.kind === "theme" ? "theme" : "industry"); // industry=行业板块 / theme=概念板块
   const [themes, setThemes] = useState(null);
   const [themeStatus, setThemeStatus] = useState("");
+
+  useEffect(() => { if (focus) setSecMode(focus.kind === "theme" ? "theme" : "industry"); }, [focus]);
 
   async function loadThemes() {
     setThemeStatus("概念板块加载中（要拉一百多只股票，第一次大概要十几秒）...");
@@ -1627,7 +1650,7 @@ function MarketTempTab({ lang, onPickSymbol }) {
         </select>
       </div>
       <div className="mktList">
-        {sectors.map((it) => <MarketRow key={it.symbol} item={it} lang={lang} sortPct={sortBy === "score" ? "mtd" : sortBy} isTheme={secMode === "theme"} onPickSymbol={onPickSymbol} />)}
+        {sectors.map((it) => <MarketRow key={it.symbol} item={it} lang={lang} sortPct={sortBy === "score" ? "mtd" : sortBy} isTheme={secMode === "theme"} onPickSymbol={onPickSymbol} autoOpen={!!focus && ((focus.kind === "theme" && secMode === "theme" && it.id === focus.id) || (focus.kind === "industry" && secMode === "industry" && it.symbol === focus.symbol))} />)}
         {data && sectors.length === 0 && <div className="wlEmpty">{tr(lang, "没有板块满足当前筛选条件", "No sectors match the current filter")}</div>}
       </div>
     </div>
@@ -2199,6 +2222,7 @@ export default function Home() {
   const [tab, setTab] = useState("swing");
   const [mainTab, setMainTab] = useState("basic");
   const [hz, setHz] = useState("swing");
+  const [mktFocus, setMktFocus] = useState(null); // 从个股页点行业/概念标签跳到市场温度时，要自动展开哪个板块
   const [stockSub, setStockSub] = useState("analysis"); // analysis=分析 / position=持仓
   const [lastFetch, setLastFetch] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -2556,7 +2580,7 @@ export default function Home() {
         <button className={appTab === "quant" ? "active" : ""} onClick={() => setAppTab("quant")}>{tr(lang, "量化交易", "Quant")}</button>
       </div>
 
-      {appTab === "market" && <MarketTempTab lang={lang} onPickSymbol={(sym) => { setAppTab("stock"); setSymbolInput(sym); runAnalysis(sym); }} />}
+      {appTab === "market" && <MarketTempTab lang={lang} focus={mktFocus} onPickSymbol={(sym) => { setAppTab("stock"); setSymbolInput(sym); runAnalysis(sym); }} />}
       {appTab === "screener" && <ScreenerTab quant={quant} lang={lang} onPickSymbol={(sym) => { setAppTab("stock"); setSymbolInput(sym); runAnalysis(sym); }} />}
       {appTab === "quant" && (
         <QuantTab quant={quant} quantPrices={quantPrices} quantCharts={quantCharts} onRefresh={loadQuant} onAdjustCapital={adjustQuantCapital} onReset={resetQuantAccount} onDeleteCampaign={deleteQuantCampaign} quantStatus={quantStatus} currentSymbol={data ? data.symbol : null} onToggleList={toggleQuantList} lang={lang} />
@@ -2693,6 +2717,17 @@ export default function Home() {
                 <button className={"iconToggleBtn" + (quant && quant.list.includes(data.symbol) ? " on" : "")} title="量化" onClick={() => toggleQuantList(data.symbol)}>🤖</button>
               </div>
               <div className="name">{data.name}</div>
+              {(() => {
+                const si = sectorInfoOf(data.symbol);
+                if (!si.etf && si.themes.length === 0) return null;
+                const go = (f) => { setMktFocus({ ...f, n: Date.now() }); setAppTab("market"); };
+                return (
+                  <div className="sectorChips">
+                    {si.etf && <span className="sectorChip" onClick={() => go({ kind: "industry", symbol: si.etf })}>{si.sec} · {si.etf} ›</span>}
+                    {si.themes.map((t) => <span key={t.id} className="sectorChip theme" onClick={() => go({ kind: "theme", id: t.id })}>{t.name.split(" ")[0]} ›</span>)}
+                  </div>
+                );
+              })()}
             </div>
             <div className="px">
               <div className="val">${fmt(data.price)}</div>
