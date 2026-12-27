@@ -1418,20 +1418,28 @@ function StructPill({ st, label }) {
   return <span className={"structPill tone-" + st.tone}>{label ? label + " " : ""}{st.icon}{st.label}</span>;
 }
 
-function MarketRow({ item, lang, sortPct, triple }) {
+function MarketRow({ item, lang, sortPct, triple, isTheme, onPickSymbol }) {
   const [open, setOpen] = useState(false);
   const [det, setDet] = useState(null);
   const [detErr, setDetErr] = useState("");
   const [dhz, setDhz] = useState("swing");
+  const [members, setMembers] = useState(null);
   async function toggle() {
     const nx = !open;
     setOpen(nx);
     if (nx && !det && !detErr) {
       try {
-        const r = await fetch(`/api/analyze?symbol=${encodeURIComponent(item.symbol)}`);
-        const j = await r.json();
-        if (!r.ok) throw new Error(j.error || "请求失败");
-        setDet(j);
+        if (isTheme) {
+          const r = await fetch(`/api/themes?id=${encodeURIComponent(item.id)}`);
+          const j = await r.json();
+          if (!j.ok) throw new Error(j.error || "请求失败");
+          setDet(j.data); setMembers(j.members);
+        } else {
+          const r = await fetch(`/api/analyze?symbol=${encodeURIComponent(item.symbol)}`);
+          const j = await r.json();
+          if (!r.ok) throw new Error(j.error || "请求失败");
+          setDet(j);
+        }
       } catch (e) { setDetErr(e.message); }
     }
   }
@@ -1444,11 +1452,11 @@ function MarketRow({ item, lang, sortPct, triple }) {
       <div className="mktRow" onClick={toggle}>
         <div className="mktRowName">
           <div className="mktRowTitle">{item.name}</div>
-          <div className="mktRowSym">{item.symbol} <StructPill st={item.swing} /></div>
+          <div className="mktRowSym">{isTheme ? `${item.count}只成分股` : item.symbol} <StructPill st={item.swing} />{isTheme && item.top ? <span className="themeTop"> 领涨 {item.top.symbol} {fmtPct(item.top.todayPct)}</span> : null}</div>
         </div>
         <Sparkline values={item.sparkline} up={up} />
         <div className="mktRowRight">
-          <div className="mktRowPx">${fmt(item.price)}</div>
+          <div className="mktRowPx">{isTheme ? fmt(item.price, 1) : "$" + fmt(item.price)}</div>
           <div className={"pctPill " + (up ? "up" : "down")}>{fmtPct(pct)}</div>
         </div>
       </div>
@@ -1492,17 +1500,49 @@ function MarketRow({ item, lang, sortPct, triple }) {
           {detErr && <div className="note">图表加载失败：{detErr}</div>}
           {!det && !detErr && <div className="note">加载图表…</div>}
           {det && <StockView data={det} lang={lang} hz={dhz} setHz={setDhz} />}
+          {members && (
+            <div className="memberBox">
+              <div className="hzCardTitle">成分股（点一下看个股分析）</div>
+              {members.map((m) => m.error ? (
+                <div key={m.symbol} className="memberRow memberErr"><span>{m.symbol}</span><span className="note">没拉到数据，已跳过</span></div>
+              ) : (
+                <div key={m.symbol} className="memberRow" onClick={() => onPickSymbol && onPickSymbol(m.symbol)}>
+                  <b>{m.symbol}</b>
+                  <span className="memberPx">${fmt(m.price)}</span>
+                  <span className={(m.todayPct || 0) >= 0 ? "up" : "down"}>{fmtPct(m.todayPct)}</span>
+                  <span className={m.above50 ? "up" : "down"}>{m.above50 ? "MA50上" : "MA50下"}</span>
+                  <StructPill st={m.swing} />
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>
   );
 }
 
-function MarketTempTab({ lang }) {
+function MarketTempTab({ lang, onPickSymbol }) {
   const [data, setData] = useState(null);
   const [status, setStatus] = useState(tr(lang, "加载中...", "Loading..."));
   const [maFilter, setMaFilter] = useState({ 20: false, 50: false, 200: false });
   const [sortBy, setSortBy] = useState("mtd");
+  const [secMode, setSecMode] = useState("industry"); // industry=行业板块 / theme=概念板块
+  const [themes, setThemes] = useState(null);
+  const [themeStatus, setThemeStatus] = useState("");
+
+  async function loadThemes() {
+    setThemeStatus("概念板块加载中（要拉一百多只股票，第一次大概要十几秒）...");
+    try {
+      const res = await fetch("/api/themes");
+      const txt = await res.text();
+      let d;
+      try { d = JSON.parse(txt); } catch (e) { throw new Error("服务器返回的不是数据（HTTP " + res.status + "）。检查 pages/api/themes.js 和 lib/themes.js、lib/marketMetrics.js 是否都已上传"); }
+      if (d.ok) { setThemes(d.themes); setThemeStatus(""); }
+      else setThemeStatus("加载失败：" + (d.error || ""));
+    } catch (e) { setThemeStatus("加载失败：" + e.message); }
+  }
+  useEffect(() => { if (secMode === "theme" && !themes && !themeStatus.startsWith("概念板块加载中")) loadThemes(); }, [secMode]);
 
   async function load() {
     setStatus(tr(lang, "加载中...", "Loading..."));
@@ -1517,7 +1557,7 @@ function MarketTempTab({ lang }) {
   }
   useEffect(() => { load(); }, []);
 
-  const sectorsAll = data ? data.sectors.filter((s) => !s.error) : [];
+  const sectorsAll = secMode === "theme" ? (themes || []).filter((s) => !s.error) : (data ? data.sectors.filter((s) => !s.error) : []);
   const sectors = sectorsAll.filter((s) => {
     for (const p of [20, 50, 200]) {
       if (maFilter[p]) {
@@ -1541,10 +1581,11 @@ function MarketTempTab({ lang }) {
         <span>{tr(lang, "大盘走势", "Major Indices")}</span>
         <button className="wlSmallBtn" onClick={load}>{tr(lang, "刷新", "Refresh")}</button>
       </div>
+      <div className="mktExplain">这里看的是指数ETF的<b>日线</b>：SPY=标普500、DIA=道琼斯、QQQ=纳指100、IWM=罗素2000、比特币。小图=近30个交易日收盘；彩色标签=日线结构（筑底/上升/顶部/下跌）。点开可以看完整K线图。</div>
       {status && <div className="note">{status}</div>}
       {v && (
         <div className={"mktVerdict tone-" + v.tone}>
-          <div className="mktVerdictHead"><span className="mktVerdictLabel">{v.label}</span><span className="mktVerdictScore">健康度 {v.score}/100</span></div>
+          <div className="mktVerdictHead"><span className="mktVerdictLabel">大盘：{v.label}</span><span className="mktVerdictScore">健康度 {v.score}/100</span></div>
           <div className="mktVerdictLine">{v.headline}</div>
           <ul className="hzList">{v.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>
         </div>
@@ -1558,6 +1599,12 @@ function MarketTempTab({ lang }) {
       <div className="watchlistHeader" style={{ marginTop: 18 }}>
         <span>{tr(lang, "板块轮动", "Sector Rotation")}</span>
       </div>
+      <div className="secModeRow">
+        <button className={secMode === "industry" ? "active" : ""} onClick={() => setSecMode("industry")}>行业板块（{data ? data.sectors.length : 13}）</button>
+        <button className={secMode === "theme" ? "active" : ""} onClick={() => setSecMode("theme")}>概念板块（{themes ? themes.length : 17}）</button>
+      </div>
+      {secMode === "theme" && <div className="mktExplain">概念板块 = 一篮子代表股票的等权指数（每天等权重平均涨跌），把它当成一只股票来看均线和结构。成分股可在 lib/themes.js 里自己增删。</div>}
+      {secMode === "theme" && themeStatus && <div className="note">{themeStatus}</div>}
       {sectorsAll.length > 0 && (
         <div className="sectorLead">
           {tr(lang, "近1个月领先：", "1M leaders: ")}
@@ -1580,7 +1627,7 @@ function MarketTempTab({ lang }) {
         </select>
       </div>
       <div className="mktList">
-        {sectors.map((it) => <MarketRow key={it.symbol} item={it} lang={lang} sortPct={sortBy === "score" ? "mtd" : sortBy} />)}
+        {sectors.map((it) => <MarketRow key={it.symbol} item={it} lang={lang} sortPct={sortBy === "score" ? "mtd" : sortBy} isTheme={secMode === "theme"} onPickSymbol={onPickSymbol} />)}
         {data && sectors.length === 0 && <div className="wlEmpty">{tr(lang, "没有板块满足当前筛选条件", "No sectors match the current filter")}</div>}
       </div>
     </div>
@@ -2231,7 +2278,7 @@ export default function Home() {
         <button className={appTab === "quant" ? "active" : ""} onClick={() => setAppTab("quant")}>{tr(lang, "量化交易", "Quant")}</button>
       </div>
 
-      {appTab === "market" && <MarketTempTab lang={lang} />}
+      {appTab === "market" && <MarketTempTab lang={lang} onPickSymbol={(sym) => { setAppTab("stock"); setSymbolInput(sym); runAnalysis(sym); }} />}
       {appTab === "screener" && <ScreenerTab quant={quant} lang={lang} />}
       {appTab === "quant" && (
         <QuantTab quant={quant} quantPrices={quantPrices} quantCharts={quantCharts} onRefresh={loadQuant} onAdjustCapital={adjustQuantCapital} onReset={resetQuantAccount} onDeleteCampaign={deleteQuantCampaign} quantStatus={quantStatus} currentSymbol={data ? data.symbol : null} onToggleList={toggleQuantList} lang={lang} />
