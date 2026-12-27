@@ -222,3 +222,47 @@ canvas { width: 100%; display: block; background: var(--panel); border: 1px soli
 .decisionBox .metric .v { font-family: var(--mono); font-size: 16px; font-weight: 700; margin-top: 3px; }
 
 .disclaimer { font-size: 10.5px; color: var(--text-dim); line-height: 1.6; text-align: center; padding: 14px 6px 0; }
+
+/* ---- 个股分析（新版）：日内/波段/长线 ---- */
+.stockView { margin-top: 6px; }
+.hzChips { display: flex; gap: 8px; margin-bottom: 12px; }
+.hzChip { flex: 1; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 9px 6px; cursor: pointer; color: var(--text-dim); display: flex; flex-direction: column; align-items: center; gap: 3px; }
+.hzChip.active { border-color: var(--gold); background: var(--panel2); color: var(--text); }
+.hzChipName { font-size: 12px; font-weight: 700; }
+.hzChipStruct { font-size: 12px; font-weight: 700; color: var(--text-dim); }
+.tone-up { color: #4fd18b; }
+.tone-base { color: #5B9DF9; }
+.tone-top { color: #f0a050; }
+.tone-down { color: #ff6b6b; }
+.hzCard { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 12px; }
+.hzCardTitle { font-size: 11px; font-weight: 700; letter-spacing: .06em; color: var(--text-dim); text-transform: uppercase; margin-bottom: 6px; }
+.hzCanvas { width: 100%; height: 310px; display: block; }
+.structHead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.structBadge { font-size: 16px; font-weight: 800; padding: 3px 10px; border-radius: 8px; border: 1px solid currentColor; }
+.structMode { font-size: 13px; color: var(--text); }
+.hzList { margin: 4px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.6; color: var(--text); }
+.hzList li { margin-bottom: 2px; }
+.adviceCard { border-left: 4px solid var(--border); }
+.adviceCard.tone-buy { border-left-color: #2FD675; }
+.adviceCard.tone-hold { border-left-color: #5B9DF9; }
+.adviceCard.tone-wait { border-left-color: #8a93a3; }
+.adviceCard.tone-reduce { border-left-color: #f0a050; }
+.adviceCard.tone-avoid { border-left-color: #FF5C5C; }
+.adviceVerdict { font-size: 20px; font-weight: 800; margin-bottom: 4px; }
+.adviceCard.tone-buy .adviceVerdict { color: #4fd18b; }
+.adviceCard.tone-reduce .adviceVerdict { color: #f0a050; }
+.adviceCard.tone-avoid .adviceVerdict { color: #ff6b6b; }
+.adviceHeadline { font-size: 14px; line-height: 1.5; margin-bottom: 8px; }
+.adviceGrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 8px 0; }
+.adviceGrid div { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; }
+.adviceGrid span { font-size: 10px; color: var(--text-dim); }
+.adviceGrid b { font-family: var(--mono); font-size: 13px; }
+.adviceGrid b.up { color: #4fd18b; }
+.adviceGrid b.down { color: #ff6b6b; }
+.adviceSub { font-size: 12px; color: var(--text-dim); line-height: 1.5; margin-top: 4px; }
+.sigRow { padding: 8px 0; border-top: 1px solid var(--border); }
+.sigRow:first-of-type { border-top: none; }
+.sigName { font-size: 13px; font-weight: 700; }
+.sigNums { font-size: 12px; color: var(--text-dim); font-family: var(--mono); margin-top: 2px; }
+.sigRow.warn .sigName { color: #f0a050; }
+@media (max-width: 420px) { .adviceGrid { grid-template-columns: repeat(2, 1fr); } }
