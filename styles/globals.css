@@ -321,3 +321,42 @@ canvas { width: 100%; display: block; background: var(--panel); border: 1px soli
 .memberRow .memberPx { color: var(--text-dim); font-family: var(--mono, monospace); }
 .memberRow .up { color: #2FD675; } .memberRow .down { color: #FF5C5C; }
 .memberErr { cursor: default; grid-template-columns: 56px 1fr; }
+
+/* Screener：筛选器 / 预设 / 结果列表 / 选池卡片 */
+.scrHeader { display: flex; align-items: center; justify-content: space-between; margin: 4px 0 8px; }
+.scrHeadNote { font-size: 11px; color: var(--text-dim); }
+.fBox { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 8px 10px; margin-bottom: 10px; }
+.fHead { display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 700; padding: 4px 2px 6px; }
+.fGroup { border-top: 1px solid var(--border); padding: 4px 0; }
+.fGroup summary { cursor: pointer; font-size: 13px; font-weight: 700; padding: 6px 2px; list-style: none; display: flex; align-items: center; gap: 6px; }
+.fGroup summary::-webkit-details-marker { display: none; }
+.fGroup summary::before { content: "▸"; color: var(--text-dim); font-size: 11px; }
+.fGroup[open] summary::before { content: "▾"; }
+.fCount { background: var(--gold); color: #171100; border-radius: 999px; font-size: 10px; padding: 0 6px; }
+.fGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding-bottom: 6px; }
+.fItem { display: flex; flex-direction: column; gap: 3px; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; font-size: 11px; color: var(--text-dim); }
+.fItem.on { border-color: var(--gold); }
+.fItem select { background: transparent; color: var(--text); border: none; font-size: 13px; font-weight: 600; padding: 0; width: 100%; }
+.presetRow { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.presetChip { display: inline-flex; align-items: center; gap: 6px; background: var(--panel2); border: 1px solid var(--gold); color: var(--gold); border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.presetChip.builtin { border-color: var(--border); color: var(--text-dim); }
+.presetChip i { font-style: normal; opacity: .7; }
+.presetSave { display: flex; gap: 6px; margin-bottom: 8px; }
+.presetSave input { flex: 1; background: var(--panel2); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 6px 10px; font-size: 13px; }
+.scrResultHead { display: flex; justify-content: space-between; align-items: center; font-size: 13px; margin: 10px 0 6px; }
+.scrResultHead select { background: var(--panel2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px; font-size: 12px; }
+.scrName { color: var(--text-dim); font-size: 11px; font-weight: 400; }
+.scrTags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 2px 0; }
+.scrTags .structPill { margin-left: 0; }
+.scrVerdict { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 6px; background: var(--panel2); }
+.scrVerdict.tone-buy { color: #2FD675; } .scrVerdict.tone-hold { color: #5B9DF9; } .scrVerdict.tone-wait { color: var(--text-dim); } .scrVerdict.tone-reduce, .scrVerdict.tone-avoid { color: #FF5C5C; }
+.scrMeta { font-size: 11px; color: var(--text-dim); line-height: 1.5; }
+.scrRow .mktRowName { min-width: 0; flex: 1; }
+.heldBadge, .newBadge { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 6px; }
+.heldBadge { background: rgba(232,169,59,.18); color: #E8A93B; }
+.newBadge { background: rgba(47,214,117,.18); color: #2FD675; }
+.poolCard { background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--gold); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; }
+.poolCardTitle { font-size: 12px; color: var(--text-dim); margin-bottom: 4px; }
+.poolBig { font-size: 22px; font-weight: 800; }
+.poolBig span { font-size: 12px; font-weight: 500; color: var(--text-dim); }
+.poolSaveBtn { width: 100%; background: var(--gold); color: #171100; border: none; font-weight: 800; font-size: 14px; padding: 11px 0; border-radius: 10px; cursor: pointer; margin: 4px 0 8px; }
