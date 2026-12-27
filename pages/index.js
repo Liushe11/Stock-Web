@@ -1635,17 +1635,295 @@ function MarketTempTab({ lang, onPickSymbol }) {
 }
 
 // ---- Screener tab：A) 个人自选筛选（之后再建）B) 量化候选池的真实名单，跟个人watchlist分开 ----
-function ScreenerTab({ quant, lang }) {
+// ---- Screener tab：A) 个人选股器（自定义筛选 + 存预设）B) 量化选池（市场信号驱动，跟个人watchlist无关）----
+const SF = require("../lib/screenFilters");
+
+function FilterBuilder({ defs, sel, setSel }) {
+  const groups = ["基础", "趋势", "动量", "量价", "风险"];
+  const activeN = Object.keys(sel).filter((k) => sel[k]).length;
+  const setOne = (key, val) => {
+    const nx = { ...sel };
+    if (val) nx[key] = val; else delete nx[key];
+    setSel(nx);
+  };
+  return (
+    <div className="fBox">
+      <div className="fHead">
+        <span>筛选条件{activeN ? `（已选 ${activeN} 个）` : "（全部任意）"}</span>
+        {activeN > 0 && <button className="wlSmallBtn" onClick={() => setSel({})}>清空</button>}
+      </div>
+      {groups.map((g) => {
+        const gd = defs.filter((d) => d.group === g);
+        const gn = gd.filter((d) => sel[d.key]).length;
+        return (
+          <details key={g} className="fGroup" open={g === "趋势" || gn > 0}>
+            <summary>{g}{gn > 0 && <span className="fCount">{gn}</span>}</summary>
+            <div className="fGrid">
+              {gd.map((d) => (
+                <label key={d.key} className={"fItem" + (sel[d.key] ? " on" : "")}>
+                  <span>{d.label}</span>
+                  <select value={sel[d.key] || ""} onChange={(e) => setOne(d.key, e.target.value)}>
+                    <option value="">任意</option>
+                    {d.options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+                  </select>
+                </label>
+              ))}
+            </div>
+          </details>
+        );
+      })}
+    </div>
+  );
+}
+
+function ScreenRow({ m, badge, onPick }) {
+  const up = (m.chg || 0) >= 0;
+  return (
+    <div className="mktRowWrap">
+      <div className="mktRow scrRow" onClick={() => onPick && onPick(m.sym)}>
+        <div className="mktRowName">
+          <div className="mktRowTitle"><b>{m.sym}</b> <span className="scrName">{m.name}</span></div>
+          <div className="scrTags">
+            <StructPill st={m.sw} label="日" />
+            <StructPill st={m.lg} label="周" />
+            {m.verdict && <span className={"scrVerdict tone-" + m.tone}>{m.verdict.split("（")[0]}</span>}
+            {badge}
+          </div>
+          <div className="scrMeta">{m.ma50.above ? "MA50上" : "MA50下"} · 近1月 {fmtPct(m.r1m)} · 距高点 {fmt(m.hi52, 1)}% · 量比 {m.relVol == null ? "—" : m.relVol + "x"}</div>
+        </div>
+        <Sparkline values={m.spark} up={(m.r1m || 0) >= 0} />
+        <div className="mktRowRight">
+          <div className="mktRowPx">${fmt(m.price)}</div>
+          <div className={"pctPill " + (up ? "up" : "down")}>{fmtPct(m.chg)}</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const SCREEN_SORTS = [
+  ["score", "综合强弱"], ["chg", "今日涨幅"], ["r1m", "近1月涨幅"], ["r3m", "近3月涨幅"], ["relVol", "相对成交量"], ["hi52", "离52周高点最近"], ["dvol", "成交额"], ["rsi", "RSI"],
+];
+
+function ScreenerTab({ quant, lang, onPickSymbol }) {
+  const [mode, setMode] = useState("B");
+  const [meta, setMeta] = useState(null);
+  const [rows, setRows] = useState(null);
+  const [asOf, setAsOf] = useState(null);
+  const [prog, setProg] = useState("");
+  const [selA, setSelA] = useState({});
+  const [selB, setSelB] = useState(SF.DEFAULT_POOL_RULE);
+  const [presets, setPresets] = useState([]);
+  const [server, setServer] = useState(null);
+  const [sortBy, setSortBy] = useState("score");
+  const [showN, setShowN] = useState(60);
+  const [presetName, setPresetName] = useState("");
+  const [msg, setMsg] = useState("");
+  const scanning = useRef(false);
+
+  async function scan(force) {
+    if (scanning.current) return;
+    if (!force) {
+      try {
+        const c = JSON.parse(localStorage.getItem("screenCache") || "null");
+        if (c && Date.now() - c.t < 4 * 3600 * 1000) { setMeta(c.meta); setRows(c.rows); setAsOf(c.t); return; }
+      } catch (e) {}
+    }
+    scanning.current = true;
+    setProg("准备中…");
+    try {
+      const mr = await fetch("/api/screen-data?meta=1");
+      const mt = await mr.text();
+      let m;
+      try { m = JSON.parse(mt); } catch (e) { throw new Error("服务器返回的不是数据（HTTP " + mr.status + "）。检查 pages/api/screen-data.js、lib/screenCore.js、lib/universe.js、lib/screenFilters.js 是否都已上传"); }
+      setMeta(m);
+      const all = [];
+      let next = 0, doneN = 0, lastErr = "";
+      const failed = [];
+      async function worker() {
+        while (next < m.batches) {
+          const b = next++;
+          try {
+            const r = await fetch(`/api/screen-data?batch=${b}`);
+            const j = JSON.parse(await r.text());
+            if (j.ok) all.push(...j.rows); else { failed.push(b); lastErr = j.error || ""; }
+          } catch (e) { failed.push(b); lastErr = e.message; }
+          doneN++;
+          setProg(`扫描中 ${doneN}/${m.batches} 批（已得到 ${all.length} 只）…`);
+        }
+      }
+      await Promise.all([worker(), worker(), worker()]);
+      setRows(all);
+      setAsOf(Date.now());
+      setProg(failed.length ? `有 ${failed.length} 批没成功（${lastErr}），可点"重新扫描"补上` : "");
+      if (!failed.length) { try { localStorage.setItem("screenCache", JSON.stringify({ t: Date.now(), meta: m, rows: all })); } catch (e) {} }
+    } catch (e) {
+      setProg("扫描失败：" + e.message);
+    }
+    scanning.current = false;
+  }
+
+  async function loadServer() {
+    try {
+      const r = await fetch("/api/screener");
+      const j = JSON.parse(await r.text());
+      if (j.ok) {
+        setServer(j);
+        if (j.presets && j.presets.length) setPresets(j.presets);
+        if (j.poolRule && Object.keys(j.poolRule).length) setSelB(j.poolRule);
+        return;
+      }
+      setServer({ ok: false, reason: j.reason || j.error });
+    } catch (e) { setServer({ ok: false, reason: e.message }); }
+    try { const p = JSON.parse(localStorage.getItem("screenPresets") || "[]"); if (p.length) setPresets(p); } catch (e) {}
+  }
+  useEffect(() => { scan(false); loadServer(); }, []);
+
+  const defs = meta ? SF.buildFilters(meta) : [];
+  const sorter = (a, b) => {
+    const k = sortBy;
+    const va = k === "hi52" ? a.hi52 : a[k], vb = k === "hi52" ? b.hi52 : b[k];
+    return (vb == null ? -1e9 : vb) - (va == null ? -1e9 : va);
+  };
+  const held = new Set(((quant && quant.campaigns) || []).filter((c) => c.status === "open").map((c) => c.symbol));
+
+  async function persistPresets(next) {
+    setPresets(next);
+    try { localStorage.setItem("screenPresets", JSON.stringify(next)); } catch (e) {}
+    try { await fetch("/api/screener", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "savePresets", presets: next }) }); } catch (e) {}
+  }
+  function savePreset() {
+    const name = presetName.trim();
+    if (!name || !Object.keys(selA).length) { setMsg("先选好筛选条件，再起个名字保存"); return; }
+    persistPresets([...presets.filter((p) => p.name !== name), { name, sel: selA }]);
+    setPresetName(""); setMsg(`已保存「${name}」`);
+  }
+
+  const header = (
+    <div className="scrHeader">
+      <div className="scrHeadNote">
+        {meta ? `股票宇宙 ${meta.total} 只` : "股票宇宙加载中"}
+        {rows ? ` · 已扫描 ${rows.length} 只` : ""}
+        {asOf ? ` · ${new Date(asOf).toLocaleTimeString("en-GB").slice(0, 5)} 数据` : ""}
+      </div>
+      <button className="wlSmallBtn" onClick={() => scan(true)}>重新扫描</button>
+    </div>
+  );
+
+  let body = null;
+  if (!rows) {
+    body = <div className="note">{prog || "加载中…"}</div>;
+  } else if (mode === "A") {
+    const res = SF.applyFilters(rows, defs, selA).sort(sorter);
+    const allPresets = [...SF.BUILTIN_PRESETS.map((p) => ({ ...p, builtin: true })), ...presets];
+    body = (
+      <div>
+        <div className="presetRow">
+          {allPresets.map((p) => (
+            <span key={(p.builtin ? "b:" : "u:") + p.name} className={"presetChip" + (p.builtin ? " builtin" : "")}>
+              <span onClick={() => { setSelA(p.sel); setMsg(`已套用「${p.name}」`); }}>{p.name}</span>
+              {!p.builtin && <i onClick={() => persistPresets(presets.filter((x) => x.name !== p.name))}>×</i>}
+            </span>
+          ))}
+        </div>
+        <FilterBuilder defs={defs} sel={selA} setSel={setSelA} />
+        <div className="presetSave">
+          <input placeholder="给当前条件起个名字，保存成预设" value={presetName} onChange={(e) => setPresetName(e.target.value)} />
+          <button className="wlSmallBtn" onClick={savePreset}>保存预设</button>
+        </div>
+        {msg && <div className="note">{msg}</div>}
+        {server && server.ok === false && <div className="note">预设只存在这台设备上（{server.reason === "redis-not-configured" ? "没配置数据库" : "服务器存档不可用"}）。</div>}
+        <div className="scrResultHead">
+          <span>符合条件：<b>{res.length}</b> 只</span>
+          <select value={sortBy} onChange={(e) => setSortBy(e.target.value)}>{SCREEN_SORTS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+        </div>
+        <div className="mktList">
+          {res.slice(0, showN).map((m) => <ScreenRow key={m.sym} m={m} onPick={onPickSymbol} />)}
+          {res.length === 0 && <div className="wlEmpty">没有股票满足当前条件，放宽一两个条件试试</div>}
+        </div>
+        {res.length > showN && <button className="wlSmallBtn" style={{ margin: "10px auto", display: "block" }} onClick={() => setShowN(showN + 60)}>再显示 60 只</button>}
+      </div>
+    );
+  } else {
+    const preview = SF.applyFilters(rows, defs, selB).sort((a, b) => b.score - a.score).slice(0, 150);
+    const saved = server && server.pool ? server.pool : null;
+    const savedSet = new Set(saved ? saved.symbols : []);
+    const prevSet = new Set(preview.map((r) => r.sym));
+    const newOnes = saved ? preview.filter((r) => !savedSet.has(r.sym)).length : preview.length;
+    const dropped = saved ? saved.symbols.filter((s) => !prevSet.has(s)) : [];
+    const shown = [...preview].sort(sorter);
+    async function savePool() {
+      setMsg("保存中…");
+      try {
+        const r = await fetch("/api/screener", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "savePool", rule: selB, rows: preview }) });
+        const j = JSON.parse(await r.text());
+        if (!j.ok) throw new Error(j.error || j.reason || "保存失败");
+        setServer((sv) => ({ ...(sv || {}), ok: true, pool: j.pool, auto: j.auto, poolRule: selB }));
+        setMsg(`已保存选池 ${j.pool.symbols.length} 只（新增 ${j.pool.added.length}，移出 ${j.pool.removed.length}）${j.auto ? "，并已同步给量化引擎" : ""}`);
+      } catch (e) { setMsg("保存失败：" + e.message); }
+    }
+    async function toggleAuto(v) {
+      try {
+        const r = await fetch("/api/screener", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "setAuto", auto: v }) });
+        const j = JSON.parse(await r.text());
+        if (!j.ok) throw new Error(j.error || j.reason);
+        setServer((sv) => ({ ...(sv || {}), auto: j.auto }));
+        setMsg(v ? "已开启：选池名单会自动同步为量化引擎的候选池" : "已关闭：量化引擎继续用它原来的候选池，不再被选池覆盖");
+      } catch (e) { setMsg("设置失败：" + e.message); }
+    }
+    body = (
+      <div>
+        <div className="poolCard">
+          <div className="poolCardTitle">量化选池（引擎当前使用的名单）</div>
+          {server && server.ok && saved ? (
+            <>
+              <div className="poolBig">{saved.symbols.length} 只 <span>· 更新于 {new Date(saved.asOf).toLocaleString("en-GB").slice(0, 17)}</span></div>
+              <div className="scrMeta">上次更新 新增 {saved.added.length}、移出 {saved.removed.length}</div>
+            </>
+          ) : (
+            <div className="scrMeta">{server && server.ok === false ? (server.reason === "redis-not-configured" ? "没配置数据库，没法保存选池" : "服务器存档不可用：" + server.reason) : "还没有保存过选池。先看下面的预览，满意就点「保存选池」。"}</div>
+          )}
+          <label className="alertToggle" style={{ marginTop: 8 }}>
+            <input type="checkbox" checked={!!(server && server.auto)} onChange={(e) => toggleAuto(e.target.checked)} />
+            自动同步给量化引擎
+          </label>
+          <div className="scrMeta">开启后，量化引擎只在这份名单里找买点；关闭则仍用原来的手动名单。</div>
+          <div className="scrMeta">每天开盘前后台会按这套规则自动更新名单（需要在 Vercel 配好定时任务）。已持仓的股票即使掉出名单，引擎也会继续管到平仓。</div>
+        </div>
+        <FilterBuilder defs={defs} sel={selB} setSel={setSelB} />
+        <div className="scrResultHead">
+          <span>按当前规则：<b>{preview.length}</b> 只入选（新增 {newOnes}，将移出 {dropped.length}）</span>
+          <select value={sortBy} onChange={(e) => setSortBy(e.target.value)}>{SCREEN_SORTS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+        </div>
+        <button className="poolSaveBtn" onClick={savePool}>保存选池规则并更新名单</button>
+        {msg && <div className="note">{msg}</div>}
+        {dropped.length > 0 && <div className="scrMeta" style={{ margin: "6px 2px" }}>将移出：{dropped.map((s) => s + (held.has(s) ? "（持仓中）" : "")).join("、")}</div>}
+        <div className="mktList">
+          {shown.slice(0, showN).map((m) => (
+            <ScreenRow key={m.sym} m={m} onPick={onPickSymbol}
+              badge={<>{held.has(m.sym) && <span className="heldBadge">持仓中</span>}{saved && !savedSet.has(m.sym) && <span className="newBadge">新增</span>}</>} />
+          ))}
+          {preview.length === 0 && <div className="wlEmpty">当前规则下没有股票入选，放宽一两个条件试试</div>}
+        </div>
+        {shown.length > showN && <button className="wlSmallBtn" style={{ margin: "10px auto", display: "block" }} onClick={() => setShowN(showN + 60)}>再显示 60 只</button>}
+      </div>
+    );
+  }
+
   return (
     <div>
-      <div className="watchlistHeader"><span>{tr(lang, "B · 量化候选池（当前名单）", "B · Quant Candidate Pool (current list)")}</span></div>
-      <div className="note">{tr(lang, "这份名单只服务量化引擎，跟你个人的自选股watchlist完全分开——量化的起点以后会改成按市场趋势信号自动筛选，不是按个人主观判断。现在先把当前名单清楚展示出来。", "This list feeds only the quant engine and is kept separate from your personal watchlist. The selection logic itself will later be rebuilt to be driven by objective market/trend signals instead of personal picks — for now this just makes the current list visible.")}</div>
-      <div className="wlSymbols" style={{ marginTop: 10 }}>
-        {(!quant || quant.list.length === 0) && <span className="wlEmpty">{tr(lang, "候选池是空的", "Pool is empty")}</span>}
-        {quant && quant.list.map((s) => <span key={s} className="wlChip"><span>{s}</span></span>)}
+      <div className="secModeRow">
+        <button className={mode === "B" ? "active" : ""} onClick={() => { setMode("B"); setMsg(""); setShowN(60); }}>量化选池</button>
+        <button className={mode === "A" ? "active" : ""} onClick={() => { setMode("A"); setMsg(""); setShowN(60); }}>我的选股器</button>
       </div>
-      <div className="watchlistHeader" style={{ marginTop: 22 }}><span>{tr(lang, "A · 自定义选股器", "A · Custom Filter Builder")}</span></div>
-      <div className="note">{tr(lang, "下一步要做的：可勾选的基本面/技术面/消息面筛选条件 + 保存成预设，用于你个人选股（跟上面B的量化候选池是两回事）。这部分还没开始建。", "Coming next: a checkbox-based fundamental/technical/news filter builder with savable presets, for your own personal stock-picking — separate from the quant pool above. Not built yet.")}</div>
+      <div className="mktExplain">
+        {mode === "B"
+          ? "量化选池：不看你的自选股，只看市场信号——趋势向上、流动性够、结构健康的股票自动入选，量化引擎只在这份名单里找买点。规则可以改，改完保存才生效。"
+          : "我的选股器：自己勾选条件找标的，满意的条件组合可以存成预设，下次一点就用。点任意一只跳到个股分析。"}
+      </div>
+      {header}
+      {prog && rows && <div className="note">{prog}</div>}
+      {body}
     </div>
   );
 }
@@ -2279,7 +2557,7 @@ export default function Home() {
       </div>
 
       {appTab === "market" && <MarketTempTab lang={lang} onPickSymbol={(sym) => { setAppTab("stock"); setSymbolInput(sym); runAnalysis(sym); }} />}
-      {appTab === "screener" && <ScreenerTab quant={quant} lang={lang} />}
+      {appTab === "screener" && <ScreenerTab quant={quant} lang={lang} onPickSymbol={(sym) => { setAppTab("stock"); setSymbolInput(sym); runAnalysis(sym); }} />}
       {appTab === "quant" && (
         <QuantTab quant={quant} quantPrices={quantPrices} quantCharts={quantCharts} onRefresh={loadQuant} onAdjustCapital={adjustQuantCapital} onReset={resetQuantAccount} onDeleteCampaign={deleteQuantCampaign} quantStatus={quantStatus} currentSymbol={data ? data.symbol : null} onToggleList={toggleQuantList} lang={lang} />
       )}
