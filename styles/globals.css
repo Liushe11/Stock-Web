@@ -360,3 +360,8 @@ canvas { width: 100%; display: block; background: var(--panel); border: 1px soli
 .poolBig { font-size: 22px; font-weight: 800; }
 .poolBig span { font-size: 12px; font-weight: 500; color: var(--text-dim); }
 .poolSaveBtn { width: 100%; background: var(--gold); color: #171100; border: none; font-weight: 800; font-size: 14px; padding: 11px 0; border-radius: 10px; cursor: pointer; margin: 4px 0 8px; }
+
+/* 个股页：所属行业/概念标签（点了跳到市场温度看板块趋势） */
+.sectorChips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.sectorChip { font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--gold); color: var(--gold); cursor: pointer; }
+.sectorChip.theme { border-color: #5B9DF9; color: #5B9DF9; }
